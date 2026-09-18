@@ -1047,31 +1047,59 @@ export const stateReadTool: ToolDefinition<{
   mode: z.ZodEnum<typeof STATE_TOOL_MODES>;
   workingDirectory: z.ZodOptional<z.ZodString>;
   session_id: z.ZodOptional<z.ZodString>;
+  all: z.ZodOptional<z.ZodBoolean>;
 }> = {
   name: 'state_read',
-  description: 'Read the current state for a specific mode (ralph, ultrawork, autopilot, etc.). Returns the JSON state data or indicates if no state exists.',
+  description: 'Read the current state for a specific mode (ralph, ultrawork, autopilot, etc.). By default, scopes to the current session. Pass all:true to aggregate legacy state plus every session-scoped state. Returns the JSON state data or indicates if no state exists.',
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   schema: {
     mode: z.enum(STATE_TOOL_MODES).describe('The mode to read state for'),
     workingDirectory: z.string().optional().describe('Working directory (defaults to cwd)'),
-    session_id: z.string().optional().describe('Session ID for session-scoped state isolation. When provided, the tool operates only within that session. When omitted, the tool aggregates legacy state plus all session-scoped state (may include other sessions).'),
+    session_id: z.string().optional().describe('Session ID for session-scoped state isolation. Overrides the session resolved from the environment. When omitted, the current session is used.'),
+    all: z.boolean().optional().describe('Read across every session instead of the current one: aggregates legacy state plus all session-scoped state (may include other sessions).'),
   },
   // The aggregate branch resolves a state path per session twice (existence check, then the read).
   // getGitTopLevel caches only hits, so a non-git cwd re-runs `git rev-parse` per resolution.
   // The scope memoizes git probes and project ids for this call only.
   handler: (args) => withWorktreePathRenderScope(async () => {
-    const { mode, workingDirectory, session_id } = args;
+    const { mode, workingDirectory, session_id, all } = args;
 
     try {
       const root = resolveStateWorkingDirectory(workingDirectory);
-      const sessionId = session_id as string | undefined;
+      const explicitSessionId = typeof session_id === 'string' && session_id.trim()
+        ? session_id.trim()
+        : undefined;
+      // all:true opts out of session scoping entirely and shows every session.
+      const sessionId = all === true
+        ? undefined
+        : explicitSessionId ?? resolveSessionId({ context: 'cli' });
 
-      // If session_id provided, read from session-scoped path
+      // If a session is known, read from its session-scoped path
       if (sessionId) {
         validateSessionId(sessionId);
         const statePath = getSessionStatePath(mode, root, sessionId);
 
         if (!existsSync(statePath)) {
+          // Reads stay lenient while writes stay strict (same shape as
+          // resolveTaskPathForRead in team/task-file-ops.ts): a run started
+          // before this session became resolvable still has its state on the
+          // legacy flat path, and orphaning it would silently kill the loop.
+          const legacyPath = getStatePath(mode, root);
+          if (existsSync(legacyPath)) {
+            try {
+              const legacyState = JSON.parse(readFileSync(legacyPath, 'utf-8'));
+              return {
+                content: [{
+                  type: 'text' as const,
+                  text: `## State for ${mode} (session: ${sessionId})\n\nNo session-scoped state at ${statePath}; falling back to pre-session-scoping state.\nPath: ${legacyPath}\n\n\`\`\`json\n${JSON.stringify(publicStateForMode(mode, legacyState), null, 2)}\n\`\`\``
+                }]
+              };
+            } catch {
+              // Malformed legacy state is not a usable fallback; fall through
+              // to the ordinary not-found reporting below.
+            }
+          }
+
           const completedSessionPaths = findCompletedSessionStateFiles(mode, root, sessionId);
           if (completedSessionPaths.length > 0) {
             const orphanList = completedSessionPaths
@@ -1147,12 +1175,12 @@ export const stateReadTool: ToolDefinition<{
         return {
           content: [{
             type: 'text' as const,
-            text: `No state found for mode: ${mode}\nExpected legacy path: ${statePath}\nNo active sessions found.\n\nNote: Reading from legacy/aggregate path (no session_id). This may include state from other sessions.`
+            text: `No state found for mode: ${mode}\nExpected legacy path: ${statePath}\nNo active sessions found.\n\nNote: Reading legacy plus every session-scoped path. This may include state from other sessions.`
           }]
         };
       }
 
-      let output = `## State for ${mode}\n\nNote: Reading from legacy/aggregate path (no session_id). This may include state from other sessions.\n\n`;
+      let output = `## State for ${mode}\n\nNote: Reading legacy plus every session-scoped path. This may include state from other sessions.\n\n`;
       let teamReadError = false;
 
       // Show legacy state if exists
@@ -1265,7 +1293,18 @@ export const stateWriteTool: ToolDefinition<{
 
     try {
       const root = resolveStateWorkingDirectory(workingDirectory);
-      const sessionId = session_id as string | undefined;
+      // An explicit argument always wins; otherwise fall back to the session the
+      // host exported into this process. Callers that pass nothing used to land
+      // on the shared legacy path even when the session was knowable.
+      const explicitSessionId = typeof session_id === 'string' && session_id.trim()
+        ? session_id.trim()
+        : undefined;
+      const sessionId = explicitSessionId ?? resolveSessionId({ context: 'cli' });
+      const sessionSource: 'argument' | 'environment' | 'none' = explicitSessionId
+        ? 'argument'
+        : sessionId
+          ? 'environment'
+          : 'none';
 
       // Validate custom state payload size if provided
       if (state) {
@@ -1433,8 +1472,14 @@ export const stateWriteTool: ToolDefinition<{
         }
       }
 
-      const sessionInfo = sessionId ? ` (session: ${sessionId})` : ' (legacy path)';
-      const warningMessage = sessionId ? '' : '\n\nWARNING: No session_id provided. State written to legacy shared path which may leak across parallel sessions. Pass session_id for session-scoped isolation.';
+      // Report where the session came from: an operator reading "resolved from
+      // environment" can spot a stale host session id, which a bare id hides.
+      const sessionInfo = sessionSource === 'argument'
+        ? ` (session: ${sessionId})`
+        : sessionSource === 'environment'
+          ? ` (session: ${sessionId}, resolved from environment)`
+          : ' (legacy path)';
+      const warningMessage = sessionId ? '' : '\n\nWARNING: No session_id provided and none could be resolved from the environment. State written to legacy shared path which may leak across parallel sessions. Pass session_id for session-scoped isolation.';
       const nativeBindingWarning = getStateMutationLockDiagnostic();
       const nativeBindingWarningMessage = nativeBindingWarning ? `\n\nWARNING: ${nativeBindingWarning}` : '';
       return {

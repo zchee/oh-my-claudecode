@@ -512,8 +512,12 @@ import {
 import {
   resolveSessionStatePath,
 } from '../lib/worktree-paths.js';
+import { isolateSessionEnv } from './helpers/session-env.js';
 
 describe('SMOKE: State Cancel Cleanup — session-scoped I/O (issue #1143)', () => {
+  // Legacy-vs-session-scoped paths now depend on the environment; isolate it.
+  isolateSessionEnv();
+
   let testDir: string;
   let omcDir: string;
   let previousHome: string | undefined;
