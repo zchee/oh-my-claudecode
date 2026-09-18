@@ -17,6 +17,7 @@ mkdirSync(osPaths.tmp, { recursive: true });
 
 import { stateReadTool } from '../state-tools.js';
 import { clearWorktreeCache, setGitShowToplevelProbeForTests } from '../../lib/worktree-paths.js';
+import { isolateSessionEnv } from '../../__tests__/helpers/session-env.js';
 
 function notARepository(): Error & { status: number; stderr: string } {
   const err = new Error('Command failed: git rev-parse --show-toplevel') as Error & { status: number; stderr: string };
@@ -72,13 +73,15 @@ async function probesFor(run: () => Promise<{ content: Array<{ text: string }> }
 }
 
 describe('state_read in a non-git working directory', () => {
+  isolateSessionEnv();
+
   // The base probes again for each existence check and each matching file read.
   // Keep the probe count independent of how many sessions have matching files.
-  it('aggregate read (no session_id) spawns the git probe a fixed number of times, not once per session', async () => {
+  it('aggregate read (all: true) spawns the git probe a fixed number of times, not once per session', async () => {
     seedSessions(0, 2);
-    const small = await probesFor(() => stateReadTool.handler({ mode: 'ralph', workingDirectory }));
+    const small = await probesFor(() => stateReadTool.handler({ mode: 'ralph', all: true, workingDirectory }));
     seedSessions(2, 12);
-    const large = await probesFor(() => stateReadTool.handler({ mode: 'ralph', workingDirectory }));
+    const large = await probesFor(() => stateReadTool.handler({ mode: 'ralph', all: true, workingDirectory }));
 
     expect(small.text).toContain('### Active Sessions (2)');
     expect(large.text).toContain('### Active Sessions (12)');
@@ -126,7 +129,7 @@ describe('state_read in a non-git working directory', () => {
       throw notARepository();
     });
 
-    const result = await stateReadTool.handler({ mode: 'ralph', workingDirectory: child });
+    const result = await stateReadTool.handler({ mode: 'ralph', all: true, workingDirectory: child });
     if (failChildProbe) {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('git probe failed and was not used');
@@ -139,7 +142,7 @@ describe('state_read in a non-git working directory', () => {
 
   it('fails closed on a fresh git probe error and recovers on the next call', async () => {
     seedSessions(0, 1);
-    const args = { mode: 'ralph', workingDirectory } as const;
+    const args = { mode: 'ralph', all: true, workingDirectory } as const;
     const first = await stateReadTool.handler(args);
     expect(first.isError).toBeUndefined();
     expect(first.content[0].text).toContain('**Session: memo-0**');

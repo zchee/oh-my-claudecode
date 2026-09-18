@@ -30,8 +30,13 @@ import {
   stateClearTool,
 } from '../state-tools.js';
 import { cleanupStaleStates } from '../../features/state-manager/index.js';
+import { isolateSessionEnv } from '../../__tests__/helpers/session-env.js';
 
 describe('cancel-integration', () => {
+  // state_clear resolves the caller's session from the environment; isolate it
+  // so these assertions do not depend on the host that ran the suite.
+  isolateSessionEnv();
+
   beforeEach(() => {
     previousHome = process.env.HOME;
     previousUserProfile = process.env.USERPROFILE;
