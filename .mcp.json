@@ -1,8 +1,10 @@
 {
   "mcpServers": {
     "t": {
-      "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/bridge/mcp-server.cjs"]
+      "command": "/opt/local/var/nodenv/versions/22/bin/node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bridge/mcp-server.cjs"
+      ]
     }
   }
 }
