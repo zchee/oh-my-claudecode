@@ -9,7 +9,7 @@
 import { join, dirname } from 'path';
 import { existsSync, readFileSync, readdirSync, statSync, lstatSync, realpathSync, unlinkSync, rmSync, renameSync, symlinkSync } from 'fs';
 import { homedir } from 'os';
-import { getClaudeConfigDir } from './config-dir.js';
+import { expandHomePath, getClaudeConfigDir } from './config-dir.js';
 import { compareVersions } from './semver-compare.js';
 import { pathIdentity, readOccupiedPluginRoots } from './cache-occupancy.js';
 import {
@@ -62,6 +62,38 @@ export function getConfigDir(): string {
     return process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
   }
   return process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
+}
+
+const warnedMissingUserConfigPaths = new Set<string>();
+
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Get the user-level OMC config file (config.jsonc).
+ *
+ * OMC_USER_CONFIG (absolute path, or ~-prefixed) takes precedence over
+ * `<config dir>/claude-omc/config.jsonc`. A configured path that is not a
+ * regular file is warned about once per process and is still returned, so
+ * the override never falls back to the default user config.
+ */
+export function getOmcUserConfigPath(): string {
+  const configured = process.env.OMC_USER_CONFIG?.trim();
+  if (!configured) {
+    return join(getConfigDir(), 'claude-omc', 'config.jsonc');
+  }
+
+  const configPath = expandHomePath(configured);
+  if (!isRegularFile(configPath) && !warnedMissingUserConfigPaths.has(configPath)) {
+    warnedMissingUserConfigPaths.add(configPath);
+    console.warn(`[omc] OMC_USER_CONFIG does not point to a file: ${configPath}`);
+  }
+  return configPath;
 }
 
 /**

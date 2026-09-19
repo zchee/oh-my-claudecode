@@ -767,6 +767,7 @@ function sessionStartOmissionNotice(budget) {
 }
 
 const { MODEL_ROUTING_OVERRIDE_MESSAGE } = await import(pathToFileURL(join(__dirname, 'lib', 'model-routing-override-message.mjs')).href);
+const { shouldInjectRootAgentsMd } = await import(pathToFileURL(join(__dirname, 'lib', 'native-agents-md.mjs')).href);
 
 function isTruthyProviderFlag(value) {
   const normalized = String(value ?? '').trim().toLowerCase();
@@ -1206,8 +1207,9 @@ ${notepadContext}
 
     // Load root AGENTS.md if it exists (deepinit output - issue #613)
     // This ensures AI-readable directory documentation is available from session start
+    // Skipped when Claude Code's agents-md@builtin plugin loads the file natively.
     const agentsMdPath = join(directory, 'AGENTS.md');
-    if (existsSync(agentsMdPath)) {
+    if (existsSync(agentsMdPath) && shouldInjectRootAgentsMd(directory, process.env)) {
       try {
         const agentsContent = compactOmcStartupGuidance(readFileSync(agentsMdPath, 'utf-8').trim());
         if (agentsContent) {

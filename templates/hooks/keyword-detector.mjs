@@ -36,7 +36,7 @@ const __dirname = dirname(__filename);
 // Dynamic import for the shared stdin module (use pathToFileURL for Windows compatibility, #524)
 const { readStdin } = await import(pathToFileURL(join(__dirname, 'lib', 'stdin.mjs')).href);
 const { atomicWriteFileSync, getStateFileLockFailureMessage, recoverEmergencyStateFile, withStateFileLockSync } = await import(pathToFileURL(join(__dirname, 'lib', 'atomic-write.mjs')).href);
-const { getClaudeConfigDir } = await import(pathToFileURL(join(__dirname, 'lib', 'config-dir.mjs')).href);
+const { getClaudeConfigDir, getOmcUserConfigPath } = await import(pathToFileURL(join(__dirname, 'lib', 'config-dir.mjs')).href);
 const { resolveSessionStatePathsForHook } = await import(pathToFileURL(join(__dirname, 'lib', 'state-root.mjs')).href);
 const { parseWorkflowInvocation, selectWorkflowProfile, createWorkflowState, isValidWorkflowTrackingState, isWorkflowRuntimeSupported, resolveWorkflowStagePrompt, takeWorkflowTranscriptFailure } = await import(pathToFileURL(join(__dirname, 'lib', 'workflow-profile-runtime.mjs')).href);
 
@@ -1692,13 +1692,6 @@ function findOfficialRalphLoopNotice(directory) {
 
 // Read the OMC JSONC config the way src/config/loader.ts does, inlined so the
 // standalone hook stays build-independent (mirrors scripts/lib/agent-model-config.mjs).
-function getOmcUserConfigDir() {
-  if (process.platform === 'win32') {
-    return process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
-  }
-  return process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
-}
-
 // Mirrors src/utils/jsonc.ts:stripJsoncComments (strips a leading BOM, comments AND trailing commas)
 function stripJsoncComments(content) {
   return stripTrailingCommas(stripComments(stripLeadingUtf8Bom(content)));
@@ -1782,16 +1775,17 @@ function loadJsoncConfig(path) {
 /**
  * Skills the user opted out of via `keywordDetector.disabled` in the OMC
  * config: project `.claude/omc.jsonc` first, then user
- * `~/.config/claude-omc/config.jsonc`, the same JSONC surface
- * src/config/loader.ts reads. Empty when unset, so default behavior is
- * unchanged. `cancel` is never disableable: it is the emergency stop.
+ * `~/.config/claude-omc/config.jsonc` (or `$OMC_USER_CONFIG`), the same
+ * JSONC surface src/config/loader.ts reads. Empty when unset, so default
+ * behavior is unchanged. `cancel` is never disableable: it is the emergency
+ * stop.
  * @param {string} directory project working directory
  * @returns {Set<string>} disabled skill names (never includes 'cancel')
  */
 function loadDisabledKeywords(directory) {
   const configPaths = [
     join(directory || process.cwd(), '.claude', 'omc.jsonc'),
-    join(getOmcUserConfigDir(), 'claude-omc', 'config.jsonc'),
+    getOmcUserConfigPath(),
   ];
   for (const configPath of configPaths) {
     const config = loadJsoncConfig(configPath);

@@ -6,10 +6,10 @@
  * - No OMC HUD pane spawning in tmux launch paths
  */
 
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import { execFileSync, spawnSync } from 'child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants as osConstants, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 vi.mock('child_process', async (importOriginal) => {
@@ -38,7 +38,7 @@ vi.mock('../tmux-utils.js', async (importOriginal) => {
   };
 });
 
-import { isSensitiveTmuxEnvironmentVariable, runClaude, launchCommand, extractNotifyFlag, extractOpenClawFlag, extractTelegramFlag, extractDiscordFlag, extractSlackFlag, extractWebhookFlag, normalizeClaudeLaunchArgs, isPrintMode, prepareOmcLaunchConfigDir, buildEnvExportPrefix, buildSensitiveEnvFilePrefix, buildTmuxClaudeCommand, hasMadmaxFlag, TMUX_ENV_FORWARD } from '../launch.js';
+import { runClaude, launchCommand, extractNotifyFlag, extractOpenClawFlag, extractTelegramFlag, extractDiscordFlag, extractSlackFlag, extractWebhookFlag, normalizeClaudeLaunchArgs, isPrintMode, prepareOmcLaunchConfigDir, buildEnvExportPrefix, buildSensitiveEnvFilePrefix, hasMadmaxFlag, TMUX_ENV_FORWARD, FOREGROUND_CLAUDE_JOB_SCRIPT, resolveJobControlShell } from '../launch.js';
 import {
   resolveLaunchPolicy,
   buildTmuxShellCommand,
@@ -50,10 +50,9 @@ import {
   tmuxExec,
 } from '../tmux-utils.js';
 
-function mockValidTmuxPane(): void {
+function mockTmuxSessionName(): void {
   vi.mocked(tmuxExec).mockImplementation((args: string[]) => {
     if (args[0] === 'display-message' && args.includes('#S')) return 'test-session';
-    if (args[0] === 'display-message' && args.includes('#{pane_id}')) return process.env.TMUX_PANE ?? '';
     return '';
   });
 }
@@ -256,237 +255,289 @@ describe('runClaude — exit code propagation', () => {
   });
 
   describe('inside-tmux policy', () => {
+    const jobControlLaunch = () =>
+      vi.mocked(execFileSync).mock.calls.find(([, args]) => Array.isArray(args) && args[0] === '-c');
+    const tmuxVerbs = () => vi.mocked(tmuxExec).mock.calls.map(([args]) => args[0]);
+
     beforeEach(() => {
       (resolveLaunchPolicy as ReturnType<typeof vi.fn>).mockReturnValue('inside-tmux');
       process.env.TMUX_PANE = '%0';
-      mockValidTmuxPane();
+      mockTmuxSessionName();
     });
 
     afterEach(() => {
       delete process.env.TMUX_PANE;
     });
 
-    it('propagates Claude non-zero exit code', () => {
-      const err = Object.assign(new Error('Command failed'), { status: 3 });
-      vi.mocked(tmuxExec).mockImplementation((args: string[]) => {
-        if (args[0] === 'display-message') return '%0';
-        if (args[0] === 'respawn-pane') throw err;
-        return '';
-      });
-
-      runClaude('/tmp', [], 'sid');
-
-      expect(processExitSpy).toHaveBeenCalledWith(3);
-    });
-
-    it('exits with code 1 when status is null', () => {
-      const err = Object.assign(new Error('Command failed'), { status: null });
-      vi.mocked(tmuxExec).mockImplementation((args: string[]) => {
-        if (args[0] === 'display-message') return '%0';
-        if (args[0] === 'respawn-pane') throw err;
-        return '';
-      });
-
-      runClaude('/tmp', [], 'sid');
-
-      expect(processExitSpy).toHaveBeenCalledWith(1);
-    });
-
-    it('respawns the current pane on win32 so claude.cmd replaces the launcher', () => {
-      const originalPlatform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-      vi.mocked(isNativeWindowsShell).mockReturnValue(true);
+    it('runs Claude as a job-control child so the invoking shell gets the pane back on exit', () => {
+      (execFileSync as ReturnType<typeof vi.fn>).mockReturnValue(Buffer.from(''));
 
       runClaude('/tmp', ['--continue'], 'sid');
 
-      expect(vi.mocked(tmuxExec)).toHaveBeenCalledWith(
-        ['respawn-pane', '-k', '-t', '%0', '-c', '/tmp', '--', expect.stringContaining('claude')],
-        { stdio: 'inherit' },
-      );
-
-      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      const launch = jobControlLaunch();
+      expect(launch).toBeDefined();
+      expect(launch?.[0]).toBe(resolveJobControlShell());
+      expect(launch?.[1]).toEqual(['-c', FOREGROUND_CLAUDE_JOB_SCRIPT, 'omc', '--continue']);
+      expect(launch?.[2]).toEqual({ cwd: '/tmp', stdio: 'inherit' });
+      // Replacing or killing the pane process is what closed the tmux window
+      // when Claude exited.
+      expect(tmuxVerbs()).not.toContain('respawn-pane');
+      expect(tmuxVerbs()).not.toContain('kill-pane');
+      expect(processExitSpy).not.toHaveBeenCalled();
     });
 
-    it('fails safely without an invoking pane id', () => {
+    it('passes Claude arguments positionally so the shell never re-parses them', () => {
+      (execFileSync as ReturnType<typeof vi.fn>).mockReturnValue(Buffer.from(''));
+      const args = ['--model', 'sonnet', 'prompt with spaces', "it's", '$(touch /tmp/omc-pwned)', '"quoted"; exit 9'];
+
+      runClaude('/tmp', args, 'sid');
+
+      expect(jobControlLaunch()?.[1]).toEqual(['-c', FOREGROUND_CLAUDE_JOB_SCRIPT, 'omc', ...args]);
+    });
+
+    it('launches without TMUX_PANE because no pane is targeted', () => {
       delete process.env.TMUX_PANE;
+      (execFileSync as ReturnType<typeof vi.fn>).mockReturnValue(Buffer.from(''));
+
+      runClaude('/tmp', [], 'sid');
+
+      expect(jobControlLaunch()).toBeDefined();
+      expect(processExitSpy).not.toHaveBeenCalled();
+      expect(stderrSpy).not.toHaveBeenCalled();
+      expect(vi.mocked(tmuxExec).mock.calls.some(([args]) => args.includes('#{pane_id}'))).toBe(false);
+    });
+
+    it('propagates Claude non-zero exit code', () => {
+      const err = Object.assign(new Error('Command failed'), { status: 3, signal: null });
+      (execFileSync as ReturnType<typeof vi.fn>).mockImplementation(() => { throw err; });
+
+      runClaude('/tmp', [], 'sid');
+
+      expect(processExitSpy).toHaveBeenCalledTimes(1);
+      expect(processExitSpy).toHaveBeenCalledWith(3);
+      expect(stderrSpy).not.toHaveBeenCalled();
+    });
+
+    it('exits with 128+n without a launch error when the job shell is killed by a signal', () => {
+      // dash re-raises a job's fatal SIGINT on itself instead of exiting 130.
+      const err = Object.assign(new Error('Command failed'), { status: null, signal: 'SIGINT' });
+      (execFileSync as ReturnType<typeof vi.fn>).mockImplementation(() => { throw err; });
+
+      runClaude('/tmp', [], 'sid');
+
+      expect(processExitSpy).toHaveBeenCalledTimes(1);
+      expect(processExitSpy).toHaveBeenCalledWith(130);
+      expect(stderrSpy).not.toHaveBeenCalled();
+    });
+
+    it('reports a job-control shell that cannot be spawned', () => {
+      const err = Object.assign(new Error('spawnSync /bin/sh EACCES'), { code: 'EACCES', status: null });
+      (execFileSync as ReturnType<typeof vi.fn>).mockImplementation(() => { throw err; });
 
       runClaude('/tmp', [], 'sid');
 
       expect(processExitSpy).toHaveBeenCalledWith(1);
       expect(stderrSpy).toHaveBeenCalledWith(
-        '[omc] Error: unable to identify the invoking tmux pane; refusing to respawn Claude.',
+        `[omc] Error: unable to launch Claude via ${resolveJobControlShell()}: spawnSync /bin/sh EACCES`,
       );
-      expect(vi.mocked(tmuxExec).mock.calls.some(([args]) => args[0] === 'respawn-pane')).toBe(false);
-      expect(vi.mocked(tmuxExec).mock.calls.some(([args]) => args[0] === 'set-option')).toBe(false);
     });
 
-    it('fails safely when TMUX_PANE is stale', () => {
-      process.env.TMUX_PANE = '%999';
-      vi.mocked(tmuxExec).mockImplementation((args: string[]) => {
-        if (args[0] === 'display-message') return '%0';
-        return '';
-      });
-
-      runClaude('/tmp', [], 'sid');
-
-      expect(processExitSpy).toHaveBeenCalledWith(1);
-      expect(stderrSpy).toHaveBeenCalledWith(
-        '[omc] Error: unable to identify the invoking tmux pane; refusing to respawn Claude.',
-      );
-      expect(vi.mocked(tmuxExec).mock.calls.some(([args]) => args[0] === 'respawn-pane')).toBe(false);
-      expect(vi.mocked(tmuxExec).mock.calls.some(([args]) => args[0] === 'set-option')).toBe(false);
-    });
-
-    it('authenticates TMUX_PANE against the invoking client instead of targeting it', () => {
-      process.env.TMUX_PANE = '%1';
-      vi.mocked(tmuxExec).mockImplementation((args: string[]) => {
-        if (args[0] === 'display-message' && args.includes('#{pane_id}')) return '%0';
-        return '';
-      });
-
-      runClaude('/tmp', [], 'sid');
-
-      const paneQuery = vi.mocked(tmuxExec).mock.calls.find(
-        ([args]) => args[0] === 'display-message' && args.includes('#{pane_id}'),
-      )?.[0] ?? [];
-      expect(paneQuery).not.toContain('-t');
-      expect(processExitSpy).toHaveBeenCalledWith(1);
-      expect(vi.mocked(tmuxExec).mock.calls.some(([args]) => args[0] === 'set-option')).toBe(false);
-      expect(vi.mocked(tmuxExec).mock.calls.some(([args]) => args[0] === 'respawn-pane')).toBe(false);
-    });
-
-    it('keeps the command separator limited to the native Windows psmux path', () => {
+    it('launches claude via COMSPEC with verbatim args on win32 inside tmux', () => {
       const originalPlatform = process.platform;
+      const originalComspec = process.env.COMSPEC;
       Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-      vi.mocked(isNativeWindowsShell).mockReturnValue(true);
-
-      runClaude('/tmp', ['--continue'], 'sid');
-
-      const windowsRespawn = vi.mocked(tmuxExec).mock.calls.find(([args]) => args[0] === 'respawn-pane')?.[0] ?? [];
-      expect(windowsRespawn.at(-2)).toBe('--');
-      expect(String(windowsRespawn.at(-1))).toContain('claude');
-
-      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-      vi.clearAllMocks();
-      process.env.TMUX_PANE = '%0';
-      mockValidTmuxPane();
-      vi.mocked(isNativeWindowsShell).mockReturnValue(false);
-      runClaude('/tmp', ['--continue'], 'sid');
-      const posixRespawn = vi.mocked(tmuxExec).mock.calls.find(([args]) => args[0] === 'respawn-pane')?.[0] ?? [];
-      expect(posixRespawn).not.toContain('--');
-    });
-
-    it('forwards effective provider credentials without putting the value on a command line', () => {
-      const savedApiKey = process.env.ANTHROPIC_API_KEY;
-      const secret = "key with spaces; it's still one value";
-      // Clear other credential-shaped variables from the host shell so the
-      // env.sh body anchor below is deterministic on dev machines.
-      const savedSensitive: Record<string, string | undefined> = {};
-      for (const key of Object.keys(process.env)) {
-        if (key !== 'ANTHROPIC_API_KEY' && isSensitiveTmuxEnvironmentVariable(key)) {
-          savedSensitive[key] = process.env[key];
-          delete process.env[key];
-        }
-      }
-      process.env.ANTHROPIC_API_KEY = secret;
-      try {
-        runClaude('/tmp', [], 'sid');
-        const command = String(
-          vi.mocked(tmuxExec).mock.calls.find(([args]) => args[0] === 'respawn-pane')?.[0].at(-1),
-        );
-        // The command reaches tmux as an argument, so anything interpolated
-        // into it is readable via /proc/<pid>/cmdline and
-        // #{pane_start_command}. The credential must travel by 0600 file.
-        expect(command).not.toContain(secret);
-        expect(command).not.toContain('key with spaces');
-        expect(command).toMatch(/omc-launch-env-[^'\s]*\/env\.sh/);
-        expect(command).toContain('rm -f ');
-
-        const envFile = command.match(/(\/[^'\s]*omc-launch-env-[^'\s]*\/env\.sh)/)?.[1];
-        expect(envFile).toBeDefined();
-        expect(lstatSync(envFile as string).mode & 0o777).toBe(0o600);
-        const body = readFileSync(envFile as string, 'utf8');
-        // Shell-quoted in the file, so assert the export shape plus the
-        // distinctive payload rather than the raw value.
-        expect(body).toMatch(/^export ANTHROPIC_API_KEY='/);
-        expect(body).toContain('key with spaces');
-        expect(body).toContain('still one value');
-        rmSync(dirname(envFile as string), { recursive: true, force: true });
-      } finally {
-        for (const [key, value] of Object.entries(savedSensitive)) {
-          if (value === undefined) delete process.env[key];
-          else process.env[key] = value;
-        }
-        if (savedApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-        else process.env.ANTHROPIC_API_KEY = savedApiKey;
-      }
-    });
-
-    it('keeps provider credentials off the native psmux respawn command line', () => {
-      const originalPlatform = process.platform;
-      const savedApiKey = process.env.ANTHROPIC_API_KEY;
-      const secret = 'native-respawn-secret';
-      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-      process.env.ANTHROPIC_API_KEY = secret;
-      vi.mocked(isNativeWindowsShell).mockReturnValue(true);
+      process.env.COMSPEC = 'C:\\Windows\\System32\\cmd.exe';
+      vi.mocked(spawnSync).mockReturnValue({ status: 0 } as ReturnType<typeof spawnSync>);
 
       try {
-        runClaude('/tmp', [], 'sid');
-        const command = String(
-          vi.mocked(tmuxExec).mock.calls.find(([args]) => args[0] === 'respawn-pane')?.[0].at(-1),
+        runClaude('/tmp', ['--continue'], 'sid');
+
+        expect(vi.mocked(spawnSync)).toHaveBeenCalledWith(
+          'C:\\Windows\\System32\\cmd.exe',
+          ['/d', '/s', '/c', 'claude --continue'],
+          { cwd: '/tmp', stdio: 'inherit', windowsVerbatimArguments: true },
         );
-        expect(command).not.toContain(secret);
-        expect(command).toContain('call ');
-        expect(command).toContain('env.cmd');
-        const envFileMatch = command.match(/call (?:"([^"]+)"|(\S+env\.cmd))/);
-        const envFile = envFileMatch?.[1] ?? envFileMatch?.[2];
-        expect(envFile).toBeDefined();
-        expect(readFileSync(envFile as string, 'utf8')).toContain(`set "ANTHROPIC_API_KEY=${secret}"`);
-        rmSync(dirname(envFile as string), { recursive: true, force: true });
+        expect(jobControlLaunch()).toBeUndefined();
+        expect(tmuxVerbs()).not.toContain('respawn-pane');
       } finally {
         Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-        if (savedApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-        else process.env.ANTHROPIC_API_KEY = savedApiKey;
+        if (originalComspec === undefined) delete process.env.COMSPEC;
+        else process.env.COMSPEC = originalComspec;
       }
     });
+  });
+});
 
-    it('keeps non-sensitive forwarded variables in the inline export prefix', () => {
-      const savedNotify = process.env.OMC_NOTIFY;
-      process.env.OMC_NOTIFY = 'plain value';
-      try {
-        runClaude('/tmp', [], 'sid');
-        const command = String(
-          vi.mocked(tmuxExec).mock.calls.find(([args]) => args[0] === 'respawn-pane')?.[0].at(-1),
-        );
-        expect(command).toContain('export OMC_NOTIFY=');
-        expect(command).toContain('plain value');
-      } finally {
-        if (savedNotify === undefined) delete process.env.OMC_NOTIFY;
-        else process.env.OMC_NOTIFY = savedNotify;
-      }
-    });
+// ---------------------------------------------------------------------------
+// resolveJobControlShell / FOREGROUND_CLAUDE_JOB_SCRIPT
+// ---------------------------------------------------------------------------
+describe('resolveJobControlShell', () => {
+  it('prefers dash because macOS /bin/sh (bash 3.2) never reaps a stopped job under set -m', () => {
+    expect(resolveJobControlShell(() => true, 'linux')).toBe('/bin/dash');
+    expect(resolveJobControlShell(() => true, 'darwin')).toBe('/bin/dash');
+  });
 
-    it('exits with code 1 on ENOENT', () => {
-      const err = Object.assign(new Error('Not found'), { code: 'ENOENT' });
-      vi.mocked(tmuxExec).mockImplementation((args: string[]) => {
-        if (args[0] === 'display-message') return '%0';
-        if (args[0] === 'respawn-pane') throw err;
-        return '';
+  it('falls back to /bin/sh when dash is absent outside macOS', () => {
+    expect(resolveJobControlShell((path) => path === '/bin/sh', 'linux')).toBe('/bin/sh');
+  });
+
+  it('never falls back to bash 3.2 on macOS, so Claude launches directly there', () => {
+    expect(resolveJobControlShell((path) => path === '/bin/sh', 'darwin')).toBeNull();
+  });
+
+  it('returns null when no POSIX shell exists so the caller launches Claude directly', () => {
+    expect(resolveJobControlShell(() => false, 'linux')).toBeNull();
+  });
+});
+
+// The resolved job shell plus, on Linux, bash: it is /bin/sh on Fedora, Arch
+// and NixOS and, unlike dash, abandons a loop when a job stops inside it.
+// macOS bash (3.2) is left out: it never reaps a stopped job, which is why
+// resolveJobControlShell prefers dash.
+const JOB_SHELLS = [
+  resolveJobControlShell(),
+  ...(process.platform === 'linux' && existsSync('/bin/bash') ? ['/bin/bash'] : []),
+].filter((shell): shell is string => shell !== null);
+
+describe.skipIf(process.platform === 'win32').each(JOB_SHELLS)('FOREGROUND_CLAUDE_JOB_SCRIPT with real processes (%s)', (shell) => {
+  let realExecFileSync: typeof execFileSync;
+  let binDir: string;
+
+  // Stand-in for the claude binary: reports its pid, its process group and the
+  // terminal's foreground process group, stops itself FAKE_CLAUDE_SUSPEND
+  // times with FAKE_CLAUDE_STOP_SIGNAL (default TSTP, what Claude Code sends
+  // its own pid on Ctrl-Z), then exits with FAKE_CLAUDE_EXIT (default 7).
+  const FAKE_CLAUDE = [
+    '#!/bin/sh',
+    'for arg in "$@"; do printf "arg=%s\\n" "$arg"; done',
+    'if [ -t 0 ]; then',
+    '  printf "pid=%s pgid=%s tpgid=%s\\n" "$$" "$(ps -o pgid= -p $$ | tr -d " ")" "$(ps -o tpgid= -p $$ | tr -d " ")"',
+    'fi',
+    "trap 'echo terminated; exit 143' TERM",
+    'i=0',
+    'while [ "$i" -lt "${FAKE_CLAUDE_SUSPEND:-0}" ]; do',
+    '  kill -"${FAKE_CLAUDE_STOP_SIGNAL:-TSTP}" $$',
+    '  i=$((i + 1))',
+    '  echo "resumed $i"',
+    'done',
+    'exit "${FAKE_CLAUDE_EXIT:-7}"',
+    '',
+  ].join('\n');
+
+  // The launcher's side of runClaudeInsideTmux. It must sit between the pty
+  // session leader and the job shell: under a bare script(1) the job shell
+  // would itself lead the foreground group and hide a missing `set -m`.
+  const NODE_LAUNCHER = [
+    'const [shell, script] = process.argv.slice(1);',
+    'try {',
+    "  require('child_process').execFileSync(shell, ['-c', script, 'omc'], { stdio: 'inherit' });",
+    '} catch (error) {',
+    "  process.exit(typeof error.status === 'number' ? error.status : 1);",
+    '}',
+  ].join('\n');
+
+  const shQuote = (value: string): string => `'${value.replace(/'/g, `'"'"'`)}'`;
+  const fakeEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv =>
+    ({ ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, ...extra });
+
+  // Allocates a pseudo-terminal so `set -m` engages job control, as it does in
+  // a tmux pane. BSD and util-linux script(1) take the command differently.
+  function runUnderPty(env: NodeJS.ProcessEnv): { status: number; output: string } {
+    const argv = [process.execPath, '-e', NODE_LAUNCHER, shell, FOREGROUND_CLAUDE_JOB_SCRIPT];
+    const scriptArgs = process.platform === 'darwin'
+      ? ['-q', '/dev/null', ...argv]
+      : ['-qec', argv.map(shQuote).join(' '), '/dev/null'];
+    try {
+      const output = realExecFileSync('script', scriptArgs, {
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 15_000,
+        killSignal: 'SIGKILL',
       });
+      return { status: 0, output: String(output) };
+    } catch (error) {
+      const err = error as { status?: number | null; stdout?: string; signal?: string | null };
+      if (err.signal) throw new Error(`script(1) run did not finish (signal ${err.signal}): ${err.stdout ?? ''}`);
+      return { status: err.status ?? -1, output: String(err.stdout ?? '') };
+    }
+  }
 
-      runClaude('/tmp', [], 'sid');
+  function runWithoutTerminal(args: string[], env: NodeJS.ProcessEnv): { status: number; output: string } {
+    try {
+      const output = realExecFileSync(shell, ['-c', FOREGROUND_CLAUDE_JOB_SCRIPT, 'omc', ...args], {
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { status: 0, output: String(output) };
+    } catch (error) {
+      const err = error as { status?: number | null; stdout?: string; stderr?: string };
+      return { status: err.status ?? -1, output: `${err.stdout ?? ''}${err.stderr ?? ''}` };
+    }
+  }
 
-      expect(processExitSpy).toHaveBeenCalledWith(1);
-    });
+  beforeAll(async () => {
+    realExecFileSync = (await vi.importActual<typeof import('child_process')>('child_process')).execFileSync;
+    binDir = mkdtempSync(join(tmpdir(), 'omc-fake-claude-'));
+    writeFileSync(join(binDir, 'claude'), FAKE_CLAUDE, { mode: 0o755 });
+  });
 
-    it('does not call process.exit on success', () => {
-      mockValidTmuxPane();
+  afterAll(() => {
+    rmSync(binDir, { recursive: true, force: true });
+  });
 
-      runClaude('/tmp', [], 'sid');
+  it('passes arguments verbatim and propagates the exit status without a terminal', () => {
+    const args = ['prompt with spaces', "it's", '$(echo injected)', '"quoted"; exit 9', ''];
 
-      expect(processExitSpy).not.toHaveBeenCalled();
-      expect(vi.mocked(tmuxExec).mock.calls.some(([args]) => args[0] === 'respawn-pane')).toBe(true);
-    });
+    const { status, output } = runWithoutTerminal(args, fakeEnv());
+
+    expect(status, output).toBe(7);
+    expect(output.split('\n').filter((line) => line.startsWith('arg='))).toEqual(args.map((arg) => `arg=${arg}`));
+  });
+
+  it('keeps an exit status above 128 intact when job control is off', () => {
+    const stopStatus = 128 + (osConstants.signals.SIGTSTP ?? 20);
+
+    const { status, output } = runWithoutTerminal([], fakeEnv({ FAKE_CLAUDE_EXIT: String(stopStatus) }));
+
+    expect(status, output).toBe(stopStatus);
+    expect(output).not.toMatch(/\bfg\b/);
+  });
+
+  it('makes Claude the foreground process group leader that tmux reports as pane_current_command', () => {
+    const { status, output } = runUnderPty(fakeEnv());
+
+    const ids = output.match(/pid=(\d+) pgid=(\d+) tpgid=(\d+)/);
+    expect(ids, output).not.toBeNull();
+    const [, pid, pgid, tpgid] = ids ?? [];
+    expect({ pgid, tpgid }).toEqual({ pgid: pid, tpgid: pid });
+    expect(status, output).toBe(7);
+  });
+
+  it('resumes a Claude that suspends itself repeatedly instead of wedging or killing it', () => {
+    const { status, output } = runUnderPty(fakeEnv({ FAKE_CLAUDE_SUSPEND: '2' }));
+
+    expect(output, output).toContain('resumed 1');
+    expect(output, output).toContain('resumed 2');
+    expect(output, output).not.toContain('terminated');
+    expect(status, output).toBe(7);
+  });
+
+  it.each(['TTIN', 'TTOU'])('resumes a Claude stopped by SIG%s', (signal) => {
+    const { status, output } = runUnderPty(fakeEnv({ FAKE_CLAUDE_SUSPEND: '1', FAKE_CLAUDE_STOP_SIGNAL: signal }));
+
+    expect(output, output).toContain('resumed 1');
+    expect(status, output).toBe(7);
+  });
+
+  it('keeps an exit status that looks like a stop intact on a terminal', () => {
+    const stopStatus = 128 + (osConstants.signals.SIGTSTP ?? 20);
+
+    const { status, output } = runUnderPty(fakeEnv({ FAKE_CLAUDE_EXIT: String(stopStatus) }));
+
+    expect(status, output).toBe(stopStatus);
+    expect(output).not.toMatch(/\bfg\b|no current job|no such job/i);
   });
 });
 
@@ -506,7 +557,7 @@ describe('runClaude OMC HUD behavior', () => {
   it('does not build an omc hud --watch command inside tmux', () => {
     (resolveLaunchPolicy as ReturnType<typeof vi.fn>).mockReturnValue('inside-tmux');
     process.env.TMUX_PANE = '%0';
-    mockValidTmuxPane();
+    mockTmuxSessionName();
 
     runClaude('/tmp/cwd', [], 'test-session');
 
@@ -669,6 +720,8 @@ describe('runClaude outside-tmux — mouse scrolling (issue #890)', () => {
 // ---------------------------------------------------------------------------
 describe('runClaude inside-tmux — mouse configuration (issue #890)', () => {
   let processExitSpy: ReturnType<typeof vi.spyOn>;
+  const jobControlLaunchIndex = () =>
+    vi.mocked(execFileSync).mock.calls.findIndex(([, args]) => Array.isArray(args) && args[0] === '-c');
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -676,7 +729,7 @@ describe('runClaude inside-tmux — mouse configuration (issue #890)', () => {
     (resolveLaunchPolicy as ReturnType<typeof vi.fn>).mockReturnValue('inside-tmux');
     (execFileSync as ReturnType<typeof vi.fn>).mockReturnValue(Buffer.from(''));
     process.env.TMUX_PANE = '%0';
-    mockValidTmuxPane();
+    mockTmuxSessionName();
   });
 
   afterEach(() => {
@@ -687,64 +740,59 @@ describe('runClaude inside-tmux — mouse configuration (issue #890)', () => {
   it('enables mouse mode before launching claude', () => {
     runClaude('/tmp', [], 'sid');
 
-    // tmuxExec should have been called for mouse config
     const tmuxCalls = vi.mocked(tmuxExec).mock.calls;
-    const mouseCall = tmuxCalls.find(([args]) => args[0] === 'set-option' && args.includes('mouse'));
-    expect(mouseCall?.[0]).toEqual(['set-option', 'mouse', 'on']);
+    const mouseIndex = tmuxCalls.findIndex(([args]) => args[0] === 'set-option' && args.includes('mouse'));
+    expect(tmuxCalls[mouseIndex]?.[0]).toEqual(['set-option', 'mouse', 'on']);
 
-    // respawn-pane should replace the launcher with Claude in the current pane
-    const respawnCall = vi.mocked(tmuxExec).mock.calls.find(([args]) => args[0] === 'respawn-pane');
-    expect(respawnCall).toBeDefined();
-    expect(String(respawnCall?.[0].at(-1))).toContain('claude');
+    const launchIndex = jobControlLaunchIndex();
+    expect(launchIndex).toBeGreaterThanOrEqual(0);
+    expect(vi.mocked(tmuxExec).mock.invocationCallOrder[mouseIndex])
+      .toBeLessThan(vi.mocked(execFileSync).mock.invocationCallOrder[launchIndex]);
   });
 
   it('still launches claude even if tmux mouse config fails', () => {
     vi.mocked(tmuxExec).mockImplementation((args: string[]) => {
-      if (args[0] === 'display-message') return '%0';
       if (args[0] === 'set-option') throw new Error('tmux set-option failed');
       return '';
     });
 
     runClaude('/tmp', [], 'sid');
 
-    // tmux calls fail but the pane respawn should still be attempted
-    const calls = vi.mocked(tmuxExec).mock.calls;
-    const respawnCall = calls.find(([args]) => args[0] === 'respawn-pane');
-    expect(respawnCall).toBeDefined();
+    expect(jobControlLaunchIndex()).toBeGreaterThanOrEqual(0);
+    expect(processExitSpy).not.toHaveBeenCalled();
   });
 });
 
 // ---------------------------------------------------------------------------
-// buildTmuxClaudeCommand — pane process identity (issue #4005)
+// runClaude outside-tmux — new-session command composition
 // ---------------------------------------------------------------------------
-describe('buildTmuxClaudeCommand — pane process identity (issue #4005)', () => {
-  it('uses real nested POSIX quoting and exec-replaces into claude', () => {
+describe('runClaude outside-tmux — new-session command', () => {
+  const newSessionCommand = (): string =>
+    String(vi.mocked(tmuxExec).mock.calls.find(([args]) => args[0] === 'new-session')?.[0].at(-1));
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    (resolveLaunchPolicy as ReturnType<typeof vi.fn>).mockReturnValue('outside-tmux');
+    (execFileSync as ReturnType<typeof vi.fn>).mockReturnValue(Buffer.from(''));
+  });
+
+  it('uses real nested POSIX quoting and guards a missing claude binary', () => {
     const args = ['--model', 'sonnet', 'prompt with spaces', "it's"];
     const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
-    const pathologicalConfigDir = `value with spaces; it's "$HOME" $(printf unsafe)`;
-    process.env.CLAUDE_CONFIG_DIR = pathologicalConfigDir;
+    process.env.CLAUDE_CONFIG_DIR = `value with spaces; it's "$HOME" $(printf unsafe)`;
     vi.mocked(isNativeWindowsShell).mockReturnValue(false);
 
     try {
-      const command = buildTmuxClaudeCommand(args);
+      runClaude('/tmp', args, 'sid');
 
+      const command = newSessionCommand();
       expect(command).toContain('CLAUDE_CONFIG_DIR');
       expect(command).toContain('value with spaces');
       expect(command).toContain('$HOME');
       expect(command).toContain('command -v claude');
       expect(command).toContain('claude CLI not found in PATH.');
       expect(command).toContain('exit 127; }; ');
-      expect(command).toContain('exec');
-      expect(command).toContain('claude');
       expect(vi.mocked(buildTmuxShellCommand)).toHaveBeenCalledWith('claude', args);
-      const execIndex = command.lastIndexOf('exec ');
-      expect(execIndex).toBeGreaterThanOrEqual(0);
-      // The pane's final process image must be the agent binary, never a node
-      // wrapper. Only the exec target is asserted: forwarded values such as PATH
-      // legitimately mention node on toolchain-provisioned machines.
-      const execTarget = command.slice(execIndex);
-      expect(execTarget).toContain('claude');
-      expect(execTarget).not.toMatch(/\bnode\b/);
     } finally {
       if (savedConfigDir === undefined) {
         delete process.env.CLAUDE_CONFIG_DIR;
@@ -757,7 +805,6 @@ describe('buildTmuxClaudeCommand — pane process identity (issue #4005)', () =>
   it('groups the native Windows availability guard before the env and Claude chain', () => {
     const originalPlatform = process.platform;
     const originalEnv = { ...process.env };
-    const originalNativeWindowsImplementation = vi.mocked(isNativeWindowsShell).getMockImplementation();
 
     try {
       for (const name of Object.keys(process.env)) delete process.env[name];
@@ -765,7 +812,9 @@ describe('buildTmuxClaudeCommand — pane process identity (issue #4005)', () =>
       process.env.CLAUDE_CONFIG_DIR = '/tmp/omc-native-windows-test';
       vi.mocked(isNativeWindowsShell).mockReturnValue(true);
 
-      const command = buildTmuxClaudeCommand([]);
+      runClaude('/tmp', [], 'sid');
+
+      const command = newSessionCommand();
       const shellCommandMarker = '/c "';
       const shellCommandIndex = command.indexOf(shellCommandMarker);
       expect(shellCommandIndex).toBeGreaterThanOrEqual(0);
@@ -777,22 +826,16 @@ describe('buildTmuxClaudeCommand — pane process identity (issue #4005)', () =>
       expect(nativeCommand).toMatch(
         /^set "NoDefaultCurrentDirectoryInExePath=1" && \(where claude >nul 2>nul \|\| \(echo \[omc\] Error: claude CLI not found in PATH\. 1>&2 & exit \/b 1\)\) && /,
       );
+      // cmd.exe has no `exec`; the chain must go straight into the env set.
       expect(nativeCommand).toContain(
-        ')) && exec set "CLAUDE_CONFIG_DIR=/tmp/omc-native-windows-test" && claude',
+        ')) && set "CLAUDE_CONFIG_DIR=/tmp/omc-native-windows-test" && claude',
       );
-      const guardSeparator = nativeCommand.indexOf(')) && ');
-      expect(guardSeparator).toBeGreaterThanOrEqual(0);
-      const claudeIndex = nativeCommand.indexOf('claude', guardSeparator + ')) && '.length);
-      expect(claudeIndex).toBeGreaterThan(guardSeparator);
+      expect(nativeCommand).not.toMatch(/\bexec\b/);
     } finally {
       for (const name of Object.keys(process.env)) delete process.env[name];
       Object.assign(process.env, originalEnv);
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-      if (originalNativeWindowsImplementation) {
-        vi.mocked(isNativeWindowsShell).mockImplementation(originalNativeWindowsImplementation);
-      } else {
-        vi.mocked(isNativeWindowsShell).mockReset();
-      }
+      vi.mocked(isNativeWindowsShell).mockReset();
     }
   });
 
@@ -806,7 +849,9 @@ describe('buildTmuxClaudeCommand — pane process identity (issue #4005)', () =>
       Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
       vi.mocked(isNativeWindowsShell).mockReturnValue(true);
 
-      const command = buildTmuxClaudeCommand([]);
+      runClaude('/tmp', [], 'sid');
+
+      const command = newSessionCommand();
       const shellCommandMarker = '/c "';
       const shellCommandIndex = command.indexOf(shellCommandMarker);
       expect(shellCommandIndex).toBeGreaterThanOrEqual(0);
@@ -2801,7 +2846,7 @@ describe('runClaude — --madmax on macOS forces tmux', () => {
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
     process.env.TMUX = '/tmp/tmux-501/default,1234,0';
     process.env.TMUX_PANE = '%0';
-    mockValidTmuxPane();
+    mockTmuxSessionName();
     vi.mocked(isTmuxAvailable).mockReturnValue(false); // would normally fail, but TMUX env wins
     vi.mocked(resolveLaunchPolicy).mockReturnValue('inside-tmux');
 

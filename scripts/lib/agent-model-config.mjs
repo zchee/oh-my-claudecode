@@ -12,21 +12,13 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { stripLeadingUtf8Bom } from './utf8-bom.mjs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
-
-// Mirrors src/utils/paths.ts:getConfigDir
-function getConfigDir() {
-  if (process.platform === 'win32') {
-    return process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
-  }
-  return process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
-}
+import { getOmcUserConfigPath } from './config-dir.mjs';
 
 // Mirrors src/config/loader.ts:getConfigPaths
 function getConfigPaths(cwd) {
   return {
-    user: join(getConfigDir(), 'claude-omc', 'config.jsonc'),
+    user: getOmcUserConfigPath(),
     project: join(cwd || process.cwd(), '.claude', 'omc.jsonc'),
   };
 }

@@ -173,7 +173,7 @@ describe('install() standalone hook reconciliation', () => {
     });
 
     expect(result.success).toBe(true);
-    for (const filename of ['stdin.mjs', 'atomic-write.mjs', 'config-dir.mjs', 'state-root.mjs', 'model-routing-override-message.mjs']) {
+    for (const filename of ['stdin.mjs', 'atomic-write.mjs', 'config-dir.mjs', 'state-root.mjs', 'model-routing-override-message.mjs', 'native-agents-md.mjs']) {
       expect(existsSync(join(hooksLibDir, filename)), filename).toBe(true);
     }
     expect(readFileSync(join(hooksLibDir, 'config-dir.mjs'), 'utf-8')).toContain('export function getClaudeConfigDir()');

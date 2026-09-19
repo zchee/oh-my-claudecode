@@ -133,6 +133,12 @@ Fires when a new session begins.
 
 The `init` and `maintenance` matchers only run in special cases. For normal session starts, only the two `*` matcher scripts execute.
 
+#### Root AGENTS.md and `OMC_SESSION_START_AGENTS_MD`
+
+The standalone `session-start.mjs` hook and the hook bridge inject the project's root `AGENTS.md` as `[ROOT AGENTS.md LOADED]` unless Claude Code will load it natively. Automatically, the hook reads `pluginConfigs["agents-md@builtin"].options.instructionFiles` from your user settings file (`${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`; project and local settings files are ignored, as they are by Claude Code) and skips the injection for `claude-md-and-agents-md`, or for `claude-md-or-agents-md` (Claude Code's default, also assumed when the value is absent or unreadable) while no `CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` exists in the project or any ancestor directory; the user memory file in the config directory does not count. `claude-md`, `managed-only` and any other value keep the injection on.
+
+Set `OMC_SESSION_START_AGENTS_MD=off` to never inject the file, `on` to always inject it, or leave it unset for the automatic rule.
+
 ### PreToolUse
 
 Fires immediately before Claude uses a tool.

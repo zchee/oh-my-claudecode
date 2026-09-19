@@ -337,6 +337,49 @@ function readAgentDefinitionModel(subagentType, onlyAgentsDir) {
     return null;
   }
 }
+function prepareConfiguredAgentDefinition(subagentType, model, cwd) {
+  if (!subagentType.startsWith('oh-my-claudecode:')) {
+    throw new Error('Use an OMC-qualified agent type, such as oh-my-claudecode:executor, to preserve the original agent definition');
+  }
+  const agentType = subagentType.replace(/^oh-my-claudecode:/, '');
+  if (!/^[a-zA-Z0-9_-]+$/.test(agentType)) throw new Error('Invalid agent type');
+  const agentFile = getPluginAgentDirs()
+    .map(dir => join(dir, `${agentType}.md`))
+    .find(file => existsSync(file));
+  if (!agentFile) throw new Error(`Agent definition not found: ${agentType}`);
+  const content = readFileSync(agentFile, 'utf8').replace(/^\uFEFF/, '');
+  const frontmatter = content.match(/^---[\r\n]+([\s\S]*?)[\r\n]+---/);
+  if (!frontmatter || !/^name:/m.test(frontmatter[1])) {
+    throw new Error(`Invalid agent frontmatter: ${agentType}`);
+  }
+
+  const scope = createHash('sha256').update(resolve(cwd)).digest('hex').slice(0, 12);
+  const name = `omc-configured-${agentType}-${scope}`;
+  let header = frontmatter[1].replace(/^name:[^\r\n]*/m, `name: ${name}`);
+  const modelField = `model: ${JSON.stringify(model)}`;
+  header = /^model:/m.test(header)
+    ? header.replace(/^model:[^\r\n]*/m, modelField)
+    : `${header}\n${modelField}`;
+  const marker = '<!-- OMC:CONFIGURED_AGENT -->';
+  const rendered = `---\n${header}\n---\n\n${marker}${content.slice(frontmatter[0].length)}`;
+  const agentsDir = join(getClaudeConfigDir(), 'agents');
+  const newDirectory = !existsSync(agentsDir);
+  mkdirSync(agentsDir, { recursive: true });
+  const target = join(agentsDir, `${name}.md`);
+  let previous = null;
+  if (existsSync(target)) {
+    if (!lstatSync(target).isFile()) throw new Error(`Not a regular agent file: ${target}`);
+    previous = readFileSync(target, 'utf8');
+    if (!previous.includes(marker)) throw new Error(`Refusing to replace an unmanaged agent: ${target}`);
+  }
+  const changed = previous !== rendered;
+  if (changed) {
+    const temporary = `${target}.${process.pid}.tmp`;
+    writeFileSync(temporary, rendered, { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, target);
+  }
+  return { name, target, changed, newDirectory };
+}
 // ---------------------------------------------------------------------------
 // Skill vs agent namespace guard (issue #3667)
 //
@@ -3439,13 +3482,42 @@ async function main() {
         // Non-forceInherit: honor agents.<name>.model from config.jsonc for native
         // Task/Agent calls without an explicit model param. Without this, Claude Code
         // reads the static agents/*.md frontmatter and silently ignores the user's
-        // per-agent override (issue #3242). Inject the resolved tier alias via
-        // updatedInput so the spawned subagent runs on the configured model.
+        // per-agent override (issue #3242). Agent.model accepts only tier aliases;
+        // full model IDs must be carried by a native agent definition instead.
         const configuredModel = resolveConfiguredAgentModel(toolInput.subagent_type, directory);
         if (configuredModel && configuredModel !== 'inherit') {
-          const normalizedModel = normalizeToCcAlias(configuredModel);
-          if (normalizedModel) {
-            updatedToolInput = { ...toolInput, model: normalizedModel };
+          const alias = normalizeToCcAlias(configuredModel);
+          if (alias) {
+            updatedToolInput = { ...toolInput, model: alias };
+          } else {
+            try {
+              const agent = prepareConfiguredAgentDefinition(toolInput.subagent_type, configuredModel, directory);
+              if (agent.changed) {
+                const nextStep = agent.newDirectory
+                  ? 'Restart Claude Code to load the new agents directory, then retry the original call.'
+                  : 'Allow the native agent watcher to reload it, then retry the original call.';
+                console.log(JSON.stringify({
+                  continue: true,
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse',
+                    permissionDecision: 'deny',
+                    permissionDecisionReason: `[MODEL ROUTING] Prepared native agent "${agent.name}" with configured model "${configuredModel}" at ${agent.target}. ${nextStep}`
+                  }
+                }));
+                return;
+              }
+              updatedToolInput = { ...toolInput, subagent_type: agent.name };
+            } catch (error) {
+              console.log(JSON.stringify({
+                continue: true,
+                hookSpecificOutput: {
+                  hookEventName: 'PreToolUse',
+                  permissionDecision: 'deny',
+                  permissionDecisionReason: `[MODEL ROUTING] Could not prepare the configured native agent: ${error instanceof Error ? error.message : String(error)}`
+                }
+              }));
+              return;
+            }
           }
         }
       }

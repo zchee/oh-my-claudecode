@@ -27,6 +27,24 @@ function stripTrailingSep(p: string): string {
 }
 
 /**
+ * Expand a leading `~` (bare, `~/`, or `~\`) to the user's home directory
+ * and normalize the result.
+ */
+export function expandHomePath(path: string): string {
+  const home = homedir();
+
+  if (path === '~') {
+    return normalize(home);
+  }
+
+  if (path.startsWith('~/') || path.startsWith('~\\')) {
+    return normalize(join(home, path.slice(2)));
+  }
+
+  return normalize(path);
+}
+
+/**
  * Resolve the Claude Code configuration directory.
  *
  * Honours CLAUDE_CONFIG_DIR (absolute path, or ~-prefixed) with fallback
@@ -34,22 +52,13 @@ function stripTrailingSep(p: string): string {
  * preserved.
  */
 export function getClaudeConfigDir(): string {
-  const home = homedir();
   const configured = process.env.CLAUDE_CONFIG_DIR?.trim();
 
   if (!configured) {
-    return stripTrailingSep(normalize(join(home, '.claude')));
+    return stripTrailingSep(normalize(join(homedir(), '.claude')));
   }
 
-  if (configured === '~') {
-    return stripTrailingSep(normalize(home));
-  }
-
-  if (configured.startsWith('~/') || configured.startsWith('~\\')) {
-    return stripTrailingSep(normalize(join(home, configured.slice(2))));
-  }
-
-  return stripTrailingSep(normalize(configured));
+  return stripTrailingSep(expandHomePath(configured));
 }
 
 /**
