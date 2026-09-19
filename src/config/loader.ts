@@ -2,7 +2,7 @@
  * Configuration Loader
  *
  * Handles loading and merging configuration from multiple sources:
- * - User config: ~/.config/claude-omc/config.jsonc
+ * - User config: ~/.config/claude-omc/config.jsonc (or $OMC_USER_CONFIG)
  * - Project config: .claude/omc.jsonc
  * - Environment variables
  */
@@ -21,7 +21,7 @@ import {
   CANONICAL_TEAM_ROLES,
   KNOWN_AGENT_NAMES,
 } from "../shared/types.js";
-import { getConfigDir } from "../utils/paths.js";
+import { getOmcUserConfigPath } from "../utils/paths.js";
 import { parseJsonc } from "../utils/jsonc.js";
 import {
   getDefaultTierModels,
@@ -209,10 +209,8 @@ export const DEFAULT_CONFIG: PluginConfig = buildDefaultConfig();
  * Configuration file locations
  */
 export function getConfigPaths(workingDirectory = process.cwd()): { user: string; project: string } {
-  const userConfigDir = getConfigDir();
-
   return {
-    user: join(userConfigDir, "claude-omc", "config.jsonc"),
+    user: getOmcUserConfigPath(),
     project: join(workingDirectory, ".claude", "omc.jsonc"),
   };
 }

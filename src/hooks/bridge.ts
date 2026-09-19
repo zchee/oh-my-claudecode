@@ -65,6 +65,7 @@ import {
   processOrchestratorPostTool,
 } from "./omc-orchestrator/index.js";
 import { normalizeHookInput } from "./bridge-normalize.js";
+import { shouldInjectRootAgentsMd } from "./native-agents-md.js";
 import {
   addBackgroundTask,
   completeBackgroundTask,
@@ -2143,8 +2144,9 @@ Treat this as prior-session context only. Prioritize the user's newest request, 
   }
 
   // Load root AGENTS.md if it exists (deepinit output - issue #613)
+  // Skipped when Claude Code's agents-md@builtin plugin loads the file natively.
   const agentsMdPath = join(directory, "AGENTS.md");
-  if (existsSync(agentsMdPath)) {
+  if (existsSync(agentsMdPath) && shouldInjectRootAgentsMd(directory, process.env)) {
     try {
       let agentsContent = compactOmcStartupGuidance(
         readFileSync(agentsMdPath, "utf-8"),

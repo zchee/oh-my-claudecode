@@ -3,7 +3,7 @@
 This page documents OMC-owned configuration keys in the standard OMC config files:
 
 - Project: `.claude/omc.jsonc`
-- User: `~/.config/claude-omc/config.jsonc`
+- User: `~/.config/claude-omc/config.jsonc`, or the file named by `OMC_USER_CONFIG`
 
 Project config overrides user config.
 

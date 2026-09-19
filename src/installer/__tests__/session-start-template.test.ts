@@ -158,6 +158,12 @@ describe('session-start template retired-state handling', () => {
     mkdirSync(join(fakeProject, '.omc', 'state'), { recursive: true });
     // Add .git so validateCwd accepts this directory as a valid workspace anchor
     mkdirSync(join(fakeProject, '.git'), { recursive: true });
+    // Claude Code loads only CLAUDE.md, so the hook itself must inject the root AGENTS.md.
+    mkdirSync(join(fakeHome, '.claude'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.claude', 'settings.json'),
+      JSON.stringify({ pluginConfigs: { 'agents-md@builtin': { options: { instructionFiles: 'claude-md' } } } }),
+    );
   });
 
   afterEach(() => {
@@ -172,6 +178,9 @@ describe('session-start template retired-state handling', () => {
         ...process.env,
         HOME: fakeHome,
         USERPROFILE: fakeHome,
+        // The fake HOME's settings.json must be the one read, whatever the caller's shell sets.
+        CLAUDE_CONFIG_DIR: '',
+        OMC_SESSION_START_AGENTS_MD: '',
         ...extraEnv,
       },
       timeout: 15000,
@@ -1446,5 +1455,104 @@ describe('session-start template cwd validation (Wave B1)', () => {
     } finally {
       rmSync(wsRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe('session-start template root AGENTS.md injection under agents-md@builtin', () => {
+  let tempDir: string;
+  let fakeHome: string;
+  let fakeProject: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'omc-session-start-native-agents-'));
+    fakeHome = join(tempDir, 'home');
+    fakeProject = join(tempDir, 'project');
+    mkdirSync(join(fakeProject, '.omc', 'state'), { recursive: true });
+    mkdirSync(join(fakeProject, '.git'), { recursive: true });
+    writeFileSync(join(fakeProject, 'AGENTS.md'), '# Project orientation\n\nNATIVE-AGENTS-SENTINEL\n');
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  function writeInstructionFiles(value: string): void {
+    mkdirSync(join(fakeHome, '.claude'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.claude', 'settings.json'),
+      JSON.stringify({ pluginConfigs: { 'agents-md@builtin': { options: { instructionFiles: value } } } }),
+    );
+  }
+
+  function sessionStartContext(extraEnv: Record<string, string> = {}): string {
+    const raw = execFileSync(NODE, [SCRIPT_PATH], {
+      input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'native-agents', cwd: fakeProject }),
+      encoding: 'utf-8',
+      env: {
+        ...process.env,
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        CLAUDE_CONFIG_DIR: '',
+        OMC_SESSION_START_AGENTS_MD: '',
+        ...extraEnv,
+      },
+      timeout: 15000,
+    }).trim();
+    const parsed = JSON.parse(raw) as { hookSpecificOutput?: { additionalContext?: string } };
+    return parsed.hookSpecificOutput?.additionalContext || '';
+  }
+
+  it('leaves AGENTS.md to Claude Code when it always loads the file', () => {
+    writeInstructionFiles('claude-md-and-agents-md');
+    const context = sessionStartContext();
+    expect(context).not.toContain('[ROOT AGENTS.md LOADED]');
+    expect(context).not.toContain('NATIVE-AGENTS-SENTINEL');
+  });
+
+  it('injects AGENTS.md when Claude Code loads only CLAUDE.md', () => {
+    writeInstructionFiles('claude-md');
+    const context = sessionStartContext();
+    expect(context).toContain('[ROOT AGENTS.md LOADED]');
+    expect(context).toContain('NATIVE-AGENTS-SENTINEL');
+  });
+
+  it('injects AGENTS.md when Claude Code loads only managed instructions', () => {
+    writeInstructionFiles('managed-only');
+    expect(sessionStartContext()).toContain('[ROOT AGENTS.md LOADED]');
+  });
+
+  it('leaves AGENTS.md to Claude Code under claude-md-or-agents-md when the project has no CLAUDE.md', () => {
+    writeInstructionFiles('claude-md-or-agents-md');
+    expect(sessionStartContext()).not.toContain('[ROOT AGENTS.md LOADED]');
+  });
+
+  it('injects AGENTS.md under claude-md-or-agents-md when the project has a CLAUDE.md', () => {
+    writeInstructionFiles('claude-md-or-agents-md');
+    writeFileSync(join(fakeProject, 'CLAUDE.md'), '# Claude instructions\n');
+    expect(sessionStartContext()).toContain('[ROOT AGENTS.md LOADED]');
+  });
+
+  it('leaves AGENTS.md to Claude Code for a project below HOME when only the user memory CLAUDE.md exists', () => {
+    writeInstructionFiles('claude-md-or-agents-md');
+    writeFileSync(join(fakeHome, '.claude', 'CLAUDE.md'), '# user memory\n');
+    const homeProject = join(fakeHome, 'src', 'project');
+    mkdirSync(join(homeProject, '.git'), { recursive: true });
+    mkdirSync(join(homeProject, '.omc', 'state'), { recursive: true });
+    writeFileSync(join(homeProject, 'AGENTS.md'), '# Project orientation\n\nNATIVE-AGENTS-SENTINEL\n');
+    fakeProject = homeProject;
+    expect(sessionStartContext()).not.toContain('[ROOT AGENTS.md LOADED]');
+
+    writeFileSync(join(fakeHome, 'CLAUDE.md'), '# home project\n');
+    expect(sessionStartContext()).toContain('[ROOT AGENTS.md LOADED]');
+  });
+
+  it('never injects AGENTS.md when OMC_SESSION_START_AGENTS_MD is off, even under claude-md', () => {
+    writeInstructionFiles('claude-md');
+    expect(sessionStartContext({ OMC_SESSION_START_AGENTS_MD: 'off' })).not.toContain('[ROOT AGENTS.md LOADED]');
+  });
+
+  it('always injects AGENTS.md when OMC_SESSION_START_AGENTS_MD is on, even under claude-md-and-agents-md', () => {
+    writeInstructionFiles('claude-md-and-agents-md');
+    expect(sessionStartContext({ OMC_SESSION_START_AGENTS_MD: 'on' })).toContain('[ROOT AGENTS.md LOADED]');
   });
 });

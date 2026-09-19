@@ -26,6 +26,7 @@ import { spawn, spawnSync } from "child_process";
 import { join, dirname, resolve, normalize, sep } from "path";
 import { homedir } from "os";
 import { fileURLToPath, pathToFileURL } from "url";
+import { getOmcUserConfigPath } from "./lib/config-dir.mjs";
 import { isJevShadowOptedIn, jevLastModel, jevLastRequestId, jevNoulOf, jevStateIds, recordJevApplied, recordJevShadow, setJevHookContext, setJevSessionId } from "./lib/jev-shadow.mjs";
 import { ProgressState, classifyTranscript, isAcknowledgedBlockedExit, MAX_BLOCKS_WITHOUT_PROGRESS } from "./lib/jev-progress.mjs";
 import { JEV_POINTS } from "./lib/jev-points.mjs";
@@ -356,7 +357,7 @@ function getHardMaxIterations() {
 function readSecurityConfigValue(key) {
   const paths = [
     join(process.cwd(), ".claude", "omc.jsonc"),
-    join(getOmcUserConfigDir(), "claude-omc", "config.jsonc"),
+    getOmcUserConfigPath(),
   ];
   for (const p of paths) {
     try {
@@ -370,15 +371,6 @@ function readSecurityConfigValue(key) {
     }
   }
   return undefined;
-}
-
-// Inlined so the standalone hook stays build-independent
-// (mirrors scripts/keyword-detector.mjs and src/utils/jsonc.ts).
-function getOmcUserConfigDir() {
-  if (process.platform === 'win32') {
-    return process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
-  }
-  return process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
 }
 
 // Mirrors src/utils/jsonc.ts:stripJsoncComments (strips a leading BOM, comments AND trailing commas)

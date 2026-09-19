@@ -24,9 +24,8 @@
 import { writeFileSync, readFileSync, mkdirSync, existsSync, unlinkSync } from 'fs';
 import { stripLeadingUtf8Bom } from './lib/utf8-bom.mjs';
 import { join, dirname, isAbsolute } from 'path';
-import { homedir } from 'os';
 import { fileURLToPath } from 'url';
-import { getClaudeConfigDir } from './lib/config-dir.mjs';
+import { getClaudeConfigDir, getOmcUserConfigPath } from './lib/config-dir.mjs';
 import { atomicWriteFileSync, getStateFileLockFailureMessage, recoverEmergencyStateFile, withStateFileLockSync } from './lib/atomic-write.mjs';
 import { readStdin } from './lib/stdin.mjs';
 import { resolveOmcStateRoot, resolveSessionStatePathsForHook } from './lib/state-root.mjs';
@@ -1780,13 +1779,6 @@ function findOfficialRalphLoopNotice(directory) {
 
 // Read the OMC JSONC config the way src/config/loader.ts does, inlined so the
 // standalone hook stays build-independent (mirrors scripts/lib/agent-model-config.mjs).
-function getOmcUserConfigDir() {
-  if (process.platform === 'win32') {
-    return process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
-  }
-  return process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
-}
-
 // Mirrors src/utils/jsonc.ts:stripJsoncComments (strips a leading BOM, comments AND trailing commas)
 function stripJsoncComments(content) {
   return stripTrailingCommas(stripComments(stripLeadingUtf8Bom(content)));
@@ -1870,16 +1862,17 @@ function loadJsoncConfig(path) {
 /**
  * Skills the user opted out of via `keywordDetector.disabled` in the OMC
  * config: project `.claude/omc.jsonc` first, then user
- * `~/.config/claude-omc/config.jsonc`, the same JSONC surface
- * src/config/loader.ts reads. Empty when unset, so default behavior is
- * unchanged. `cancel` is never disableable: it is the emergency stop.
+ * `~/.config/claude-omc/config.jsonc` (or `$OMC_USER_CONFIG`), the same
+ * JSONC surface src/config/loader.ts reads. Empty when unset, so default
+ * behavior is unchanged. `cancel` is never disableable: it is the emergency
+ * stop.
  * @param {string} directory project working directory
  * @returns {Set<string>} disabled skill names (never includes 'cancel')
  */
 function loadDisabledKeywords(directory) {
   const configPaths = [
     join(directory || process.cwd(), '.claude', 'omc.jsonc'),
-    join(getOmcUserConfigDir(), 'claude-omc', 'config.jsonc'),
+    getOmcUserConfigPath(),
   ];
   for (const configPath of configPaths) {
     const config = loadJsoncConfig(configPath);
