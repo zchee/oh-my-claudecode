@@ -69,9 +69,20 @@ describe('model element', () => {
       expect(formatModelName('claude-opus-4-8-20260528', 'full')).toBe('claude-opus-4-8-20260528');
     });
 
-    it('truncates long unrecognized model names', () => {
-      const longName = 'some-very-long-model-name-that-exceeds-limit';
-      expect(formatModelName(longName)?.length).toBeLessThanOrEqual(20);
+    it.each([
+      'GPT-6.1-sol-fast (Codex)',
+      'GPT-6-astra-ultrafast (Codex)',
+      'claude-gpt-6.1-sol-fast[1m]',
+      'OBLITERATUS/Qwen3.8-27B-OBLITERATED',
+    ])('keeps the unrecognized model name %s whole', (modelName) => {
+      expect(formatModelName(modelName)).toBe(modelName);
+      expect(formatModelName(modelName, 'versioned')).toBe(modelName);
+    });
+
+    it('truncates unrecognized model names wider than 40 columns', () => {
+      const longName = 'some-very-long-model-name-that-exceeds-the-display-limit';
+      expect(formatModelName(longName)).toBe('some-very-long-model-name-that-exceed...');
+      expect(formatModelName(longName, 'full')).toBe('some-very-long-model-name-that-exceed...');
     });
   });
 
