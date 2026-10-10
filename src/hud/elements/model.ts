@@ -9,6 +9,13 @@ import { truncateToWidth } from '../../utils/string-width.js';
 import { DEFAULT_HUD_LABELS, type HudLabels, type ModelFormat } from '../types.js';
 
 /**
+ * Widest model name rendered before it is cut with an ellipsis. Gateway and
+ * third-party display names such as "GPT-6-astra-ultrafast (Codex)" run past
+ * 20 columns, so raw IDs and unrecognized names share one limit.
+ */
+const MAX_MODEL_NAME_WIDTH = 40;
+
+/**
  * Extract version from a model ID string.
  * E.g., 'claude-opus-4-8-20260528' -> '4.8'
  *       'claude-sonnet-4-6-20260217' -> '4.6'
@@ -50,7 +57,7 @@ export function formatModelName(modelId: string | null | undefined, format: Mode
   if (!modelId) return null;
 
   if (format === 'full') {
-    return truncateToWidth(modelId, 40);
+    return truncateToWidth(modelId, MAX_MODEL_NAME_WIDTH);
   }
 
   const id = modelId.toLowerCase();
@@ -62,7 +69,7 @@ export function formatModelName(modelId: string | null | undefined, format: Mode
 
   if (!shortName) {
     // Return original if not recognized (CJK-aware truncation)
-    return truncateToWidth(modelId, 20);
+    return truncateToWidth(modelId, MAX_MODEL_NAME_WIDTH);
   }
 
   if (format === 'versioned') {
