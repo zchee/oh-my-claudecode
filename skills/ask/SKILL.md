@@ -13,6 +13,8 @@ Use OMC's canonical advisor skill to route a prompt through the local Claude, Co
 /oh-my-claudecode:ask <claude|codex|gemini|antigravity|grok|cursor|muse> <question or task>
 ```
 
+`agy` is accepted as an alias for `antigravity`; pass it through to `omc ask` unchanged.
+
 Examples:
 
 ```bash
