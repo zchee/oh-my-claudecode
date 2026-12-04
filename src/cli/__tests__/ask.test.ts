@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { mkdtempSync } from 'fs';
 import { join, dirname } from 'path';
 import { tmpdir } from 'os';
@@ -28,11 +28,18 @@ function buildChildEnv(
   envOverrides: Record<string, string> = {},
   options: RunOptions = {},
 ): NodeJS.ProcessEnv {
+  // A user who pins the ask model in a shell profile must not change the agy argv
+  // the other tests expect; tests that need the overrides pass them explicitly.
+  const {
+    OMC_ASK_ANTIGRAVITY_MODEL: _model,
+    OMC_ASK_ANTIGRAVITY_SETTINGS: _settings,
+    ...baseEnv
+  } = process.env;
   if (options.preserveClaudeSessionEnv) {
-    return { ...process.env, ...envOverrides };
+    return { ...baseEnv, ...envOverrides };
   }
 
-  const { CLAUDECODE: _cc, ...cleanEnv } = process.env;
+  const { CLAUDECODE: _cc, ...cleanEnv } = baseEnv;
   return { ...cleanEnv, ...envOverrides };
 }
 
@@ -1183,6 +1190,170 @@ describe('run-provider-advisor script contract', () => {
     } finally {
       rmSync(wd, { recursive: true, force: true });
     }
+  });
+
+  describe('antigravity model overrides for omc ask', () => {
+    const PROMPT = 'review this change';
+    const ORCHESTRATOR_SETTINGS = '{"model":"Orchestrator (Neon)","orchestrator":{"planner":"Gemini 4 Neon (Medium)"}}';
+
+    function runAntigravityCapture(
+      envOrFactory: Record<string, string> | ((wd: string) => Record<string, string>),
+      { provider = 'antigravity', files = {} }: { provider?: string; files?: Record<string, string> } = {},
+    ) {
+      const wd = mkdtempSync(join(tmpdir(), 'omc-ask-antigravity-overrides-'));
+      try {
+        const capturePath = join(wd, 'spawn-sync-calls.json');
+        const preludePath = writeSpawnSyncCapturePreludeNative(wd);
+        for (const [name, content] of Object.entries(files)) {
+          writeFileSync(join(wd, name), content, 'utf8');
+        }
+        const env = typeof envOrFactory === 'function' ? envOrFactory(wd) : envOrFactory;
+        const result = runAdvisorScriptWithPrelude(
+          preludePath,
+          [provider, '--prompt', PROMPT],
+          wd,
+          { ...env, SPAWN_CAPTURE_PATH: capturePath },
+        );
+        const calls = existsSync(capturePath)
+          ? JSON.parse(readFileSync(capturePath, 'utf8')) as Array<{ command: string; args: string[] }>
+          : [];
+        return { result, calls, wd, realWd: realpathSync(wd) };
+      } finally {
+        rmSync(wd, { recursive: true, force: true });
+      }
+    }
+
+    it('adds --model=<value> from OMC_ASK_ANTIGRAVITY_MODEL ahead of -p', () => {
+      const { result, calls } = runAntigravityCapture({ OMC_ASK_ANTIGRAVITY_MODEL: 'gemini-4-neon-low' });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(calls[1]).toMatchObject({
+        command: 'agy',
+        args: ['--dangerously-skip-permissions', '--model=gemini-4-neon-low', '-p', PROMPT],
+      });
+    });
+
+    it('forwards inline OMC_ASK_ANTIGRAVITY_SETTINGS JSON as one --settings= token', () => {
+      const { result, calls } = runAntigravityCapture({ OMC_ASK_ANTIGRAVITY_SETTINGS: ORCHESTRATOR_SETTINGS });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(calls[1].args).toEqual(['--dangerously-skip-permissions', `--settings=${ORCHESTRATOR_SETTINGS}`, '-p', PROMPT]);
+    });
+
+    it('sends the model before the settings, trims both, and keeps a dash-leading model inside its token', () => {
+      const { result, calls } = runAntigravityCapture({
+        OMC_ASK_ANTIGRAVITY_MODEL: '  --not-a-flag  ',
+        OMC_ASK_ANTIGRAVITY_SETTINGS: `  ${ORCHESTRATOR_SETTINGS}\n`,
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(calls[1].args).toEqual([
+        '--dangerously-skip-permissions',
+        '--model=--not-a-flag',
+        `--settings=${ORCHESTRATOR_SETTINGS}`,
+        '-p',
+        PROMPT,
+      ]);
+    });
+
+    it('passes a relative settings file as the absolute path that was checked', () => {
+      const { result, calls, realWd } = runAntigravityCapture(
+        { OMC_ASK_ANTIGRAVITY_SETTINGS: 'agy-ask-settings.json' },
+        { files: { 'agy-ask-settings.json': ORCHESTRATOR_SETTINGS } },
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(calls[1].args).toEqual([
+        '--dangerously-skip-permissions',
+        `--settings=${join(realWd, 'agy-ask-settings.json')}`,
+        '-p',
+        PROMPT,
+      ]);
+    });
+
+    it('passes an absolute settings file unchanged alongside a pinned model', () => {
+      const { result, calls, wd } = runAntigravityCapture(
+        (dir) => ({
+          OMC_ASK_ANTIGRAVITY_MODEL: 'Gemini 4 Hydrogen (Low)',
+          OMC_ASK_ANTIGRAVITY_SETTINGS: join(dir, 'agy-ask-settings.json'),
+        }),
+        { files: { 'agy-ask-settings.json': ORCHESTRATOR_SETTINGS } },
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(calls[1].args).toEqual([
+        '--dangerously-skip-permissions',
+        '--model=Gemini 4 Hydrogen (Low)',
+        `--settings=${join(wd, 'agy-ask-settings.json')}`,
+        '-p',
+        PROMPT,
+      ]);
+    });
+
+    it('expands a leading ~/ in the settings path against the home directory', () => {
+      const { result, calls, wd } = runAntigravityCapture(
+        (dir) => ({ HOME: dir, USERPROFILE: dir, OMC_ASK_ANTIGRAVITY_SETTINGS: '~/agy-ask-settings.json' }),
+        { files: { 'agy-ask-settings.json': ORCHESTRATOR_SETTINGS } },
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(calls[1].args).toEqual([
+        '--dangerously-skip-permissions',
+        `--settings=${join(wd, 'agy-ask-settings.json')}`,
+        '-p',
+        PROMPT,
+      ]);
+    });
+
+    it('names the variable, not the raw value, when the settings path cannot be checked', () => {
+      const overlongName = 'x'.repeat(300);
+      const { result, calls } = runAntigravityCapture({ OMC_ASK_ANTIGRAVITY_SETTINGS: overlongName });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/OMC_ASK_ANTIGRAVITY_SETTINGS could not be checked as a settings file \(ENAMETOOLONG\)/);
+      expect(result.stderr).not.toContain(overlongName);
+      expect(calls).toEqual([]);
+    });
+
+    it.each([
+      ['malformed JSON', '{"model":', /OMC_ASK_ANTIGRAVITY_SETTINGS is not a valid JSON object/],
+      ['a JSON array', '["model"]', /OMC_ASK_ANTIGRAVITY_SETTINGS is neither a JSON object nor an existing file/],
+      ['a missing file', 'no-such-settings.json', /OMC_ASK_ANTIGRAVITY_SETTINGS is neither a JSON object nor an existing file: .*no-such-settings\.json/],
+    ])('rejects %s in OMC_ASK_ANTIGRAVITY_SETTINGS before launching or probing agy', (_label, value, message) => {
+      const { result, calls } = runAntigravityCapture({ OMC_ASK_ANTIGRAVITY_SETTINGS: value });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(message);
+      expect(calls).toEqual([]);
+    });
+
+    it('rejects a settings path that is a directory', () => {
+      const { result, calls } = runAntigravityCapture({ OMC_ASK_ANTIGRAVITY_SETTINGS: '.' });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/neither a JSON object nor an existing file/);
+      expect(calls).toEqual([]);
+    });
+
+    it('treats whitespace-only overrides as unset', () => {
+      const { result, calls } = runAntigravityCapture({
+        OMC_ASK_ANTIGRAVITY_MODEL: '   ',
+        OMC_ASK_ANTIGRAVITY_SETTINGS: '\t',
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(calls[1].args).toEqual(['--dangerously-skip-permissions', '-p', PROMPT]);
+    });
+
+    it('leaves other providers untouched when the antigravity overrides are set', () => {
+      const { result, calls } = runAntigravityCapture(
+        { OMC_ASK_ANTIGRAVITY_MODEL: 'gemini-4-neon-low', OMC_ASK_ANTIGRAVITY_SETTINGS: '{"model":' },
+        { provider: 'gemini' },
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(calls[1]).toMatchObject({ command: 'gemini', args: ['-p', PROMPT, '--yolo'] });
+    });
   });
 
   it('treats an empty-output antigravity run (exit 0, no stdout) as a failure (#76)', () => {
