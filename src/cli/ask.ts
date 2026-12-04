@@ -6,6 +6,13 @@ import { basename, dirname, isAbsolute, join } from 'path';
 import { fileURLToPath } from 'url';
 import { isExternalLLMDisabled } from '../lib/security-config.js';
 
+const ASK_PROVIDERS = ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'cursor', 'muse'] as const;
+export type AskProvider = (typeof ASK_PROVIDERS)[number];
+const ASK_PROVIDER_SET = new Set<string>(ASK_PROVIDERS);
+const ASK_PROVIDER_ALIASES: ReadonlyMap<string, AskProvider> = new Map([
+  ['agy', 'antigravity'],
+]);
+
 export const ASK_USAGE = [
   'Usage: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> <question or task>',
   '   or: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> -p "<prompt>"',
@@ -13,11 +20,8 @@ export const ASK_USAGE = [
   '   or: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> --prompt "<prompt>"',
   '   or: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> --agent-prompt <role> "<prompt>"',
   '   or: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> --agent-prompt=<role> --prompt "<prompt>"',
+  `Aliases: ${[...ASK_PROVIDER_ALIASES].map(([alias, provider]) => `${alias} = ${provider}`).join(', ')}`,
 ].join('\n');
-
-const ASK_PROVIDERS = ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'cursor', 'muse'] as const;
-export type AskProvider = (typeof ASK_PROVIDERS)[number];
-const ASK_PROVIDER_SET = new Set<string>(ASK_PROVIDERS);
 
 const ASK_AGENT_PROMPT_FLAG = '--agent-prompt';
 const SAFE_ROLE_PATTERN = /^[a-z][a-z0-9-]*$/;
@@ -120,7 +124,8 @@ async function resolveAgentPromptContent(role: string, promptsDir: string): Prom
 
 export function parseAskArgs(args: readonly string[]): ParsedAskArgs {
   const [providerRaw, ...rest] = args;
-  const provider = (providerRaw || '').toLowerCase();
+  const providerToken = (providerRaw || '').toLowerCase();
+  const provider = ASK_PROVIDER_ALIASES.get(providerToken) ?? providerToken;
 
   if (!provider || !ASK_PROVIDER_SET.has(provider)) {
     throw askUsageError(`Invalid provider "${providerRaw || ''}". Expected one of: ${ASK_PROVIDERS.join(', ')}.`);

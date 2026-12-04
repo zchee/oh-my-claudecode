@@ -428,8 +428,33 @@ describe('parseAskArgs', () => {
     });
   });
 
+  it('resolves the agy alias to the canonical antigravity provider in every argument form', () => {
+    expect(parseAskArgs(['agy', 'review', 'this'])).toEqual({ provider: 'antigravity', prompt: 'review this' });
+    expect(parseAskArgs(['AGY', '-p', 'x'])).toEqual({ provider: 'antigravity', prompt: 'x' });
+    expect(parseAskArgs(['agy', '--prompt=ship safely'])).toEqual({ provider: 'antigravity', prompt: 'ship safely' });
+    expect(parseAskArgs(['agy', '--agent-prompt', 'critic', '--prompt', 'review'])).toEqual({
+      provider: 'antigravity',
+      prompt: 'review',
+      agentPromptRole: 'critic',
+    });
+  });
+
   it('rejects unsupported provider matrix', () => {
     expect(() => parseAskArgs(['openai', 'hi'])).toThrow(/Invalid provider/i);
+  });
+
+  it('rejects Object.prototype member names as providers', () => {
+    for (const token of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(() => parseAskArgs([token, 'hi']), token).toThrow(/Invalid provider/i);
+    }
+  });
+
+  it('echoes the provider token as typed when it is neither a provider nor an alias', () => {
+    expect(() => parseAskArgs(['AGYX', 'hi'])).toThrow(/Invalid provider "AGYX"/);
+  });
+
+  it('names the agy alias in the usage text of a provider error', () => {
+    expect(() => parseAskArgs(['openai', 'hi'])).toThrow(/Aliases: agy = antigravity/);
   });
 });
 
@@ -565,6 +590,32 @@ describe('omc ask command', () => {
       expect(payload.prompt).toBe('cli nested antigravity prompt');
       expect(payload.originalTask).toBe('cli nested antigravity prompt');
       expect(payload.passthrough).toBeNull();
+    } finally {
+      rmSync(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards `omc ask agy` to the advisor as the canonical antigravity provider', () => {
+    const wd = mkdtempSync(join(tmpdir(), 'omc-ask-cli-agy-alias-'));
+    try {
+      const stubPath = writeAdvisorStub(wd);
+      const result = runCli(
+        ['ask', 'agy', 'review', 'this', 'flow'],
+        wd,
+        { OMC_ASK_ADVISOR_SCRIPT: stubPath },
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+
+      const payload = JSON.parse(result.stdout);
+      expect(payload).toEqual({
+        provider: 'antigravity',
+        prompt: 'review this flow',
+        originalTask: 'review this flow',
+        passthrough: null,
+      });
     } finally {
       rmSync(wd, { recursive: true, force: true });
     }
