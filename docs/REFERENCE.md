@@ -625,12 +625,18 @@ omc ask antigravity --prompt "suggest UX improvements"
 omc ask cursor --prompt "apply this implementation plan"
 omc ask muse --agent-prompt critic --prompt "review this plan"
 omc ask claude --agent-prompt executor --prompt "create an implementation plan"
+OMC_ASK_ANTIGRAVITY_MODEL=gemini-4-neon-low omc ask antigravity "review this patch"
 ```
 
 - Provider matrix: `claude | codex | gemini | antigravity | grok | cursor | muse`
 - Provider aliases: `agy` runs as `antigravity` (the artifact and the advisor script see `antigravity`)
 - Artifacts: `.omc/artifacts/ask/{provider}-{slug}-{timestamp}.md`
 - Canonical env vars: `OMC_ASK_ADVISOR_SCRIPT`, `OMC_ASK_ORIGINAL_TASK`
+- Antigravity model pinning, `omc ask` only (`omc team` workers keep `OMC_EXTERNAL_MODELS_DEFAULT_ANTIGRAVITY_MODEL`, legacy `OMC_ANTIGRAVITY_DEFAULT_MODEL`). Unset, agy uses its own `~/.gemini/antigravity-cli/settings.json`. Verified on agy 1.5.24.
+  - `OMC_ASK_ANTIGRAVITY_MODEL`: an agy model id or label from `agy models` (for example `gemini-4-neon-low` or `Gemini 4 Neon (Low)`), passed as `--model=<value>`. agy rejects an unknown model and lists the valid ones.
+  - `OMC_ASK_ANTIGRAVITY_SETTINGS`: a JSON object of agy `settings.json` keys, or a path to a file holding one, passed as `--settings=<value>` for that run only. For example `{"model":"Orchestrator (Neon)","orchestrator":{"planner":"Gemini 4 Neon (Medium)"}}` keeps the Orchestrator and changes its planner. Invalid JSON, or a path that is not a readable file, stops `omc ask` before agy starts.
+  - Settings paths: an absolute path is recommended. A leading `~/` is expanded to the home directory; any other relative path resolves against the directory `omc ask` runs in, so an exported relative path picks up a file from whichever repository you are in. A value starting with `{` is always read as JSON, so write a file named `{x}.json` as `./{x}.json`.
+  - With both set, both flags are passed; `--model` wins over a `model` key in the settings.
 - Phase-1 aliases (deprecated warning): `OMX_ASK_ADVISOR_SCRIPT`, `OMX_ASK_ORIGINAL_TASK`
 - Skill entrypoint: `/oh-my-claudecode:ask <claude|codex|gemini|antigravity|grok|cursor|muse> <prompt>` routes to this command
 - Muse and Grok require CLI versions supporting `--prompt-file`; role prompts are passed through a private temporary file. Muse disables approval prompts while preserving its configured sandbox behavior.

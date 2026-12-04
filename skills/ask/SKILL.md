@@ -55,6 +55,11 @@ muse --version
   binary per the [official Antigravity instructions](https://antigravity.google) (inspect
   any installer before running it). Verify: `agy --version`
   > **Platform note:** `omc ask antigravity` is supported on macOS, Linux, and Windows.
+- **Antigravity model for `omc ask` only:** `OMC_ASK_ANTIGRAVITY_MODEL` (an `agy models` id or
+  label) and `OMC_ASK_ANTIGRAVITY_SETTINGS` (a JSON object of agy `settings.json` keys, or a
+  path to one; absolute or `~/` recommended) are passed to agy as `--model=` and `--settings=`,
+  and `--model` wins over a `model` key in the settings. Unset, agy uses its own
+  `~/.gemini/antigravity-cli/settings.json`.
 - **Gemini CLI** remains supported for enterprise/API-key use cases.
 - **Muse and Grok** require versions supporting `--prompt-file`. The wrapper uses private temporary files for prompts, including role files with YAML frontmatter. Muse runs with approvals disabled and preserves its configured sandbox behavior.
 

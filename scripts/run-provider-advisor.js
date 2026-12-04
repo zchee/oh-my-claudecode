@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { hardenWindowsExeSearch } from './lib/windows-search.mjs';
 import { spawnSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'fs';
 import { mkdir, writeFile } from 'fs/promises';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { homedir, tmpdir } from 'os';
+import { join, resolve } from 'path';
 import process from 'process';
 import { resolveOmcStateRoot } from './lib/state-root.mjs';
 
@@ -56,21 +56,77 @@ function parseTimeoutMs(provider, envVarName, defaultMs) {
 const ANTIGRAVITY_TIMEOUT_MS = parseTimeoutMs('antigravity', 'OMC_ANTIGRAVITY_TIMEOUT_MS', TIMEOUT_DEFAULT_MS);
 const MUSE_TIMEOUT_MS = parseTimeoutMs('muse', 'OMC_MUSE_TIMEOUT_MS', TIMEOUT_DEFAULT_MS);
 
+// Scoped to `omc ask`: team workers take their agy model from the
+// external-models defaults instead, so these must not affect them.
+const ANTIGRAVITY_MODEL_ENV = 'OMC_ASK_ANTIGRAVITY_MODEL';
+const ANTIGRAVITY_SETTINGS_ENV = 'OMC_ASK_ANTIGRAVITY_SETTINGS';
+
+/**
+ * Resolve the agy session flags that pin the model for `omc ask antigravity`.
+ * - OMC_ASK_ANTIGRAVITY_MODEL: an agy model id or label, sent as `--model=<value>`.
+ * - OMC_ASK_ANTIGRAVITY_SETTINGS: an inline JSON object of agy settings.json keys
+ *   (e.g. `model`, `orchestrator`), or a path to such a file, sent as `--settings=<value>`.
+ *   A path may start with `~/` (expanded here, since an env block in Claude Code
+ *   settings is not shell-expanded); a relative path resolves against `cwd`.
+ * Each flag is a single `--name=value` token so a value that begins with `-`
+ * cannot be read as another agy flag. Model names are left to agy to validate.
+ * Returns `{ flags }`, or `{ error }` for a settings value agy could not use.
+ */
+function resolveAntigravityFlags(env = process.env, cwd = process.cwd(), home = homedir()) {
+  const flags = [];
+  const model = env[ANTIGRAVITY_MODEL_ENV]?.trim();
+  if (model) {
+    flags.push(`--model=${model}`);
+  }
+
+  const settings = env[ANTIGRAVITY_SETTINGS_ENV]?.trim();
+  if (settings) {
+    if (settings.startsWith('{')) {
+      try {
+        JSON.parse(settings);
+      } catch (error) {
+        return { error: `${ANTIGRAVITY_SETTINGS_ENV} is not a valid JSON object: ${error.message}` };
+      }
+      flags.push(`--settings=${settings}`);
+    } else {
+      // Pass the absolute path that was checked, so agy reads that file even if
+      // it resolves relative paths against something other than this cwd.
+      const settingsPath = settings.startsWith('~/')
+        ? join(home, settings.slice(2))
+        : resolve(cwd, settings);
+      let stats;
+      try {
+        stats = statSync(settingsPath, { throwIfNoEntry: false });
+      } catch (error) {
+        // ENAMETOOLONG, EACCES, ELOOP: report the variable, not a raw stack, and
+        // leave the value itself out because it may be a long mistyped JSON blob.
+        return { error: `${ANTIGRAVITY_SETTINGS_ENV} could not be checked as a settings file (${error.code ?? error.message})` };
+      }
+      if (!stats?.isFile()) {
+        return { error: `${ANTIGRAVITY_SETTINGS_ENV} is neither a JSON object nor an existing file: ${settingsPath}` };
+      }
+      flags.push(`--settings=${settingsPath}`);
+    }
+  }
+
+  return { flags };
+}
+
 /**
  * Build CLI args for a given provider.
  * - claude: `claude -p <prompt>` (or `claude -p` reading the prompt from stdin)
  * - codex: `codex exec --dangerously-bypass-approvals-and-sandbox <prompt>`
  * - gemini: `gemini -p <prompt> --yolo`
- * - antigravity: `agy --dangerously-skip-permissions -p <prompt>` (Antigravity CLI;
- *   `-p` takes the prompt as its value and cannot read it from stdin, so the
- *   prompt is always passed as an arg with approval flags first)
+ * - antigravity: `agy --dangerously-skip-permissions [--model=<m>] [--settings=<s>] -p <prompt>`
+ *   (Antigravity CLI; `-p` takes the prompt as its value and cannot read it from
+ *   stdin, so the prompt is always passed as an arg with every other flag first)
  * - grok: `grok --prompt-file <file> --always-approve` (single-turn headless
  *   mode; grok's stdin is reserved for ACP JSON-RPC, never the prompt)
  * - cursor: `cursor-agent --print --force --trust --sandbox disabled <prompt>`
  * - muse: `muse exec --prompt-file <file> --approval-mode never --user-input-auto-resolve`
  *   (headless; preserves Muse's configured sandbox behavior)
  */
-function buildProviderArgs(provider, prompt, { pipePromptViaStdin = false, promptFile } = {}) {
+function buildProviderArgs(provider, prompt, { pipePromptViaStdin = false, promptFile, antigravityFlags = [] } = {}) {
   if (provider === 'codex') {
     return ['exec', '--dangerously-bypass-approvals-and-sandbox', pipePromptViaStdin ? '-' : prompt];
   }
@@ -83,7 +139,7 @@ function buildProviderArgs(provider, prompt, { pipePromptViaStdin = false, promp
     // (`agy -p` with no value errors "flag needs an argument"). So always pass
     // the prompt as the `-p` value with approval flags first.
     // Verified on agy 1.0.10.
-    return ['--dangerously-skip-permissions', '-p', prompt];
+    return ['--dangerously-skip-permissions', ...antigravityFlags, '-p', prompt];
   }
   if (provider === 'grok') {
     // Grok's stdin is for ACP JSON-RPC, not the prompt, and `-p <prompt>` rejects
@@ -332,6 +388,17 @@ async function main() {
   const binary = PROVIDER_BINARIES[provider];
 
   guardProviderPlatform(provider);
+
+  let antigravityFlags = [];
+  if (provider === 'antigravity') {
+    const resolved = resolveAntigravityFlags();
+    if (resolved.error) {
+      console.error(`[ask-antigravity] ${resolved.error}`);
+      process.exit(1);
+    }
+    antigravityFlags = resolved.flags;
+  }
+
   ensureBinary(provider, binary);
 
   const pipePromptViaStdin = shouldPipePromptViaStdin(provider, prompt);
@@ -352,7 +419,7 @@ async function main() {
         promptFile = `"${promptFile}"`;
       }
     }
-    const providerArgs = buildProviderArgs(provider, prompt, { pipePromptViaStdin, promptFile });
+    const providerArgs = buildProviderArgs(provider, prompt, { pipePromptViaStdin, promptFile, antigravityFlags });
     run = spawnSync(binary, providerArgs, {
       encoding: 'utf8',
       maxBuffer: 10 * 1024 * 1024,
