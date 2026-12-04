@@ -22,13 +22,14 @@ import { checkPanelQuotaStatus, checkRateLimitStatus, formatRateLimitStatus, isR
 import { isTmuxAvailable, scanForBlockedPanes, revalidateBlockedPanes, sendResumeSequence, formatBlockedPanesSummary, isHerdrDetectorEnabled, scanForBlockedHerdrPanes, revalidateBlockedHerdrPanes, sendHerdrResumeSequence, panelQuotaTmux, } from './tmux-detector.js';
 import { runDaemonPanelQuotaPass } from './panel-quota-wait.js';
 import { isHerdrPaneId } from '../../team/tmux-session.js';
+import { DEFAULT_POLL_INTERVAL_SECONDS, } from './types.js';
 import { isProcessAlive } from '../../platform/index.js';
 import { createInitialState, getUsageProfileHash, scopeStateToCurrentUsageProfile, shouldResumeBlockedPanesOnStatusChange, } from './daemon-state.js';
 // ESM compatibility: __filename is not available in ES modules
 const __filename = fileURLToPath(import.meta.url);
 /** Default configuration */
 const DEFAULT_CONFIG = {
-    pollIntervalMs: 60 * 1000, // 1 minute
+    pollIntervalMs: DEFAULT_POLL_INTERVAL_SECONDS * 1000,
     paneLinesToCapture: 15,
     verbose: false,
     stateFilePath: getGlobalOmcStatePath('rate-limit-daemon.json'),
@@ -47,7 +48,7 @@ const DAEMON_ENV_ALLOWLIST = [
     // Core system paths
     'PATH', 'HOME', 'USERPROFILE',
     // OMC state/profile context (non-secret paths)
-    'OMC_STATE_DIR', 'CLAUDE_CONFIG_DIR',
+    'OMC_STATE_DIR', 'CLAUDE_CONFIG_DIR', 'OMC_USER_CONFIG',
     // Provider worker-panel quota wait (switch, codes, limits, paths; the API key is read from a key file, never passed in env)
     'OMC_PANEL_QUOTA_WAIT', 'OMC_PANEL_QUOTA_WAIT_CODES', 'OMC_PANEL_QUOTA_END_CODES', 'OMC_PANEL_QUOTA_WAIT_MAX',
     'OMC_PANEL_QUOTA_WAIT_MARGIN_S', 'OMC_PANEL_SESSION_PREFIX', 'OMC_PANEL_WRAPPER_OWNS_RE', 'OMC_PANEL_QUOTA_STATE',

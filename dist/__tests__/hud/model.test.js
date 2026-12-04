@@ -57,37 +57,47 @@ describe('model element', () => {
         it('returns full model ID in full format', () => {
             expect(formatModelName('claude-opus-4-8-20260528', 'full')).toBe('claude-opus-4-8-20260528');
         });
-        it('truncates long unrecognized model names', () => {
-            const longName = 'some-very-long-model-name-that-exceeds-limit';
-            expect(formatModelName(longName)?.length).toBeLessThanOrEqual(20);
+        it.each([
+            'GPT-6.1-sol-fast (Codex)',
+            'GPT-6-astra-ultrafast (Codex)',
+            'claude-gpt-6.1-sol-fast[1m]',
+            'OBLITERATUS/Qwen3.8-27B-OBLITERATED',
+        ])('keeps the unrecognized model name %s whole', (modelName) => {
+            expect(formatModelName(modelName)).toBe(modelName);
+            expect(formatModelName(modelName, 'versioned')).toBe(modelName);
+        });
+        it('truncates unrecognized model names wider than 40 columns', () => {
+            const longName = 'some-very-long-model-name-that-exceeds-the-display-limit';
+            expect(formatModelName(longName)).toBe('some-very-long-model-name-that-exceed...');
+            expect(formatModelName(longName, 'full')).toBe('some-very-long-model-name-that-exceed...');
         });
     });
     describe('renderModel', () => {
         it('renders formatted model name', () => {
             const result = renderModel('claude-opus-4-8-20260528');
             expect(result).not.toBeNull();
-            expect(result).toContain('Model: Opus 4.8');
+            expect(result).toContain('model:[Opus 4.8]');
         });
         it.each([
             ['claude-sonnet-4-20250514', 'Sonnet 4'],
             ['claude-opus-4-20250514', 'Opus 4'],
         ])('renders dated single-major model %s with the default format', (modelId, expected) => {
-            expect(renderModel(modelId)).toBe(cyan(`Model: ${expected}`));
+            expect(renderModel(modelId)).toBe(cyan(`model:[${expected}]`));
         });
         it('renders versioned format', () => {
             const result = renderModel('claude-opus-4-8-20260528', 'versioned');
             expect(result).not.toBeNull();
-            expect(result).toContain('Model: Opus 4.8');
+            expect(result).toContain('model:[Opus 4.8]');
         });
         it('renders full format', () => {
             const result = renderModel('claude-opus-4-8-20260528', 'full');
             expect(result).not.toBeNull();
-            expect(result).toContain('Model: claude-opus-4-8');
+            expect(result).toContain('model:[claude-opus-4-8');
         });
         it('renders configured model label', () => {
             const result = renderModel('Claude Sonnet 4.5', 'versioned', { model: '模型' });
             expect(result).not.toBeNull();
-            expect(result).toContain('模型: Sonnet 4.5');
+            expect(result).toContain('模型:[Sonnet 4.5]');
         });
         it('returns null for null input', () => {
             expect(renderModel(null)).toBeNull();

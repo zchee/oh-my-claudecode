@@ -24,6 +24,20 @@ function stripTrailingSep(p) {
     return p === parse(p).root ? p : p.slice(0, -1);
 }
 /**
+ * Expand a leading `~` (bare, `~/`, or `~\`) to the user's home directory
+ * and normalize the result.
+ */
+export function expandHomePath(path) {
+    const home = homedir();
+    if (path === '~') {
+        return normalize(home);
+    }
+    if (path.startsWith('~/') || path.startsWith('~\\')) {
+        return normalize(join(home, path.slice(2)));
+    }
+    return normalize(path);
+}
+/**
  * Resolve the Claude Code configuration directory.
  *
  * Honours CLAUDE_CONFIG_DIR (absolute path, or ~-prefixed) with fallback
@@ -31,18 +45,11 @@ function stripTrailingSep(p) {
  * preserved.
  */
 export function getClaudeConfigDir() {
-    const home = homedir();
     const configured = process.env.CLAUDE_CONFIG_DIR?.trim();
     if (!configured) {
-        return stripTrailingSep(normalize(join(home, '.claude')));
+        return stripTrailingSep(normalize(join(homedir(), '.claude')));
     }
-    if (configured === '~') {
-        return stripTrailingSep(normalize(home));
-    }
-    if (configured.startsWith('~/') || configured.startsWith('~\\')) {
-        return stripTrailingSep(normalize(join(home, configured.slice(2))));
-    }
-    return stripTrailingSep(normalize(configured));
+    return stripTrailingSep(expandHomePath(configured));
 }
 /**
  * Resolve the OMC global configuration/cache directory under the active Claude

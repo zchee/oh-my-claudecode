@@ -12,6 +12,11 @@
  *   scripts/lib/config-dir.sh    — POSIX shell runtime
  */
 /**
+ * Expand a leading `~` (bare, `~/`, or `~\`) to the user's home directory
+ * and normalize the result.
+ */
+export declare function expandHomePath(path: string): string;
+/**
  * Resolve the Claude Code configuration directory.
  *
  * Honours CLAUDE_CONFIG_DIR (absolute path, or ~-prefixed) with fallback

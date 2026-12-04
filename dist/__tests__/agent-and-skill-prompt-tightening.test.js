@@ -6,6 +6,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.join(__dirname, '../..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+test('qa-tester can verify a provider service without tmux', () => {
+    const prompt = read('agents/qa-tester.md');
+    expect(prompt).toMatch(/PREREQUISITES:.*tmux only in normal sessions/i);
+    expect(prompt).toMatch(/Evidence captured:.*tmux.*provider session.*service log/i);
+    expect(prompt).not.toMatch(/Always capture-pane|Verify tmux installed|actual tmux output for each assertion/i);
+    expect(prompt).toMatch(/<Good>.*provider session: kill the service pid you recorded/i);
+});
 // Lines of the section "### <heading>" up to the next "###" heading or horizontal rule.
 function section(text, heading) {
     const lines = text.split('\n');

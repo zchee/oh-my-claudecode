@@ -13,6 +13,7 @@ export declare const stateReadTool: ToolDefinition<{
     mode: z.ZodEnum<typeof STATE_TOOL_MODES>;
     workingDirectory: z.ZodOptional<z.ZodString>;
     session_id: z.ZodOptional<z.ZodString>;
+    all: z.ZodOptional<z.ZodBoolean>;
 }>;
 export declare const stateWriteTool: ToolDefinition<{
     mode: z.ZodEnum<typeof STATE_WRITE_MODES>;
@@ -51,6 +52,7 @@ export declare const stateTools: (ToolDefinition<{
     mode: z.ZodEnum<typeof STATE_TOOL_MODES>;
     workingDirectory: z.ZodOptional<z.ZodString>;
     session_id: z.ZodOptional<z.ZodString>;
+    all: z.ZodOptional<z.ZodBoolean>;
 }> | ToolDefinition<{
     mode: z.ZodEnum<typeof STATE_WRITE_MODES>;
     active: z.ZodOptional<z.ZodBoolean>;
@@ -63,6 +65,10 @@ export declare const stateTools: (ToolDefinition<{
     completed_at: z.ZodOptional<z.ZodString>;
     error: z.ZodOptional<z.ZodString>;
     state: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
+    workingDirectory: z.ZodOptional<z.ZodString>;
+    session_id: z.ZodOptional<z.ZodString>;
+}> | ToolDefinition<{
+    mode: z.ZodEnum<typeof STATE_TOOL_MODES>;
     workingDirectory: z.ZodOptional<z.ZodString>;
     session_id: z.ZodOptional<z.ZodString>;
 }> | ToolDefinition<{

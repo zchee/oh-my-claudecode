@@ -62,6 +62,8 @@ const CONFIG_ENV_KEYS = [
     'ANTHROPIC_DEFAULT_SONNET_MODEL',
     'ANTHROPIC_DEFAULT_OPUS_MODEL',
     'ANTHROPIC_DEFAULT_FABLE_MODEL',
+    // user config file location
+    'OMC_USER_CONFIG',
 ];
 function buildEnvCacheKey() {
     return CONFIG_ENV_KEYS.map((k) => `${k}=${process.env[k] ?? ''}`).join('|');

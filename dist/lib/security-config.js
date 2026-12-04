@@ -8,7 +8,8 @@
  *    - "strict": all security features enabled
  *    - unset/other: per-feature defaults apply
  *
- * 2. Config file (.claude/omc.jsonc or ~/.config/claude-omc/config.jsonc)
+ * 2. Config file (.claude/omc.jsonc or ~/.config/claude-omc/config.jsonc,
+ *    overridable via OMC_USER_CONFIG)
  *    security section — granular overrides (highest precedence)
  *
  * Precedence: config file > OMC_SECURITY env var > defaults (all off)
@@ -16,7 +17,7 @@
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { parseJsonc } from "../utils/jsonc.js";
-import { getConfigDir } from "../utils/paths.js";
+import { getOmcUserConfigPath } from "../utils/paths.js";
 const DEFAULTS = {
     restrictToolPaths: false,
     pythonSandbox: false,
@@ -65,7 +66,7 @@ function sanitizeSecurityOverrides(raw) {
 function loadSecurityFromConfigFiles() {
     const paths = [
         join(process.cwd(), ".claude", "omc.jsonc"),
-        join(getConfigDir(), "claude-omc", "config.jsonc"),
+        getOmcUserConfigPath(),
     ];
     for (const configPath of paths) {
         if (!existsSync(configPath))

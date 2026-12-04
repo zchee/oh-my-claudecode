@@ -151,6 +151,30 @@ export declare function sanitizeHerdrWorkspaceLabel(sessionName: string): string
  */
 export declare function runClaude(cwd: string, args: string[], sessionId: string): Promise<void>;
 /**
+ * Shell script that runs Claude as a job-control foreground job.
+ *
+ * `set -m` gives Claude its own process group and makes it the terminal's
+ * foreground group, which is what tmux reports as `pane_current_command`
+ * (#4005), while the invoking shell stays alive underneath. `claude` must not
+ * be exec'd: exec keeps the shell's process group.
+ *
+ * A Claude that suspends itself (Ctrl-Z) is resumed at once. The launcher has
+ * no way to hand the suspension on to the invoking shell, and a job left
+ * stopped would either wedge the pane or be killed when this shell exits.
+ * `settle` recurses instead of looping because bash abandons a loop when a job
+ * stops inside it and then kills the stopped job on exit. `jobs %%` separates a
+ * stopped Claude from one that exited with 128+TSTP/TTIN/TTOU.
+ */
+export declare const FOREGROUND_CLAUDE_JOB_SCRIPT: string;
+/**
+ * Resolve the shell that runs {@link FOREGROUND_CLAUDE_JOB_SCRIPT}.
+ *
+ * dash comes first, and is the only candidate on macOS, because macOS
+ * `/bin/sh` is bash 3.2, which never reaps a stopped job under `set -m`, so a
+ * Ctrl-Z would leave the pane wedged.
+ */
+export declare function resolveJobControlShell(exists?: (path: string) => boolean, platform?: NodeJS.Platform): string | null;
+/**
  * Env vars that must be forwarded into tmux sessions.
  * tmux new-session inherits the *server's* environment, not the calling
  * process's, so vars set on process.env (e.g. CLAUDE_CONFIG_DIR at launch)
@@ -190,7 +214,6 @@ export interface SensitiveEnvTransport {
  * values retain the existing percent escaping and NUL/CR/LF rejection.
  */
 export declare function buildSensitiveEnvFilePrefix(vars: string[]): SensitiveEnvTransport;
-export declare function buildTmuxClaudeCommand(args: string[]): string;
 /**
  * postLaunch: Cleanup after Claude exits
  * Currently a placeholder - can be extended for:

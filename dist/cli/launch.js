@@ -4,7 +4,7 @@
  */
 import { execFileSync, spawnSync } from 'child_process';
 import { chmodSync, cpSync, copyFileSync, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync, } from 'fs';
-import { tmpdir } from 'os';
+import { constants as osConstants, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { atomicWriteJsonSync } from '../lib/atomic-write.js';
 import { lockPathFor, withFileLockSync } from '../lib/file-lock.js';
@@ -803,7 +803,7 @@ async function runClaudeInHerdrWorkspace(cwd, args) {
     const label = sanitizeHerdrWorkspaceLabel(buildTmuxSessionName(cwd));
     let launch;
     try {
-        launch = buildTmuxClaudeLaunch(args, { useExec: false, preflight: '' });
+        launch = buildTmuxClaudeLaunch(args, { preflight: '' });
     }
     catch (error) {
         console.error(`[omc] Error: unable to prepare Claude launch: ${error instanceof Error ? error.message : error}`);
@@ -914,19 +914,53 @@ export async function runClaude(cwd, args, sessionId) {
     }
 }
 /**
+ * Shell script that runs Claude as a job-control foreground job.
+ *
+ * `set -m` gives Claude its own process group and makes it the terminal's
+ * foreground group, which is what tmux reports as `pane_current_command`
+ * (#4005), while the invoking shell stays alive underneath. `claude` must not
+ * be exec'd: exec keeps the shell's process group.
+ *
+ * A Claude that suspends itself (Ctrl-Z) is resumed at once. The launcher has
+ * no way to hand the suspension on to the invoking shell, and a job left
+ * stopped would either wedge the pane or be killed when this shell exits.
+ * `settle` recurses instead of looping because bash abandons a loop when a job
+ * stops inside it and then kills the stopped job on exit. `jobs %%` separates a
+ * stopped Claude from one that exited with 128+TSTP/TTIN/TTOU.
+ */
+export const FOREGROUND_CLAUDE_JOB_SCRIPT = [
+    'jc=',
+    '[ -t 0 ] && set -m && jc=1',
+    'settle() {',
+    '  [ -n "$jc" ] && [ "$1" -gt 128 ] || return "$1"',
+    '  case $(kill -l "$1" 2>/dev/null) in',
+    '    TSTP|TTIN|TTOU) jobs %% >/dev/null 2>&1 || return "$1"; fg >/dev/null; settle "$?" ;;',
+    '    *) return "$1" ;;',
+    '  esac',
+    '}',
+    'claude "$@"',
+    'settle "$?"',
+].join('\n');
+/**
+ * Resolve the shell that runs {@link FOREGROUND_CLAUDE_JOB_SCRIPT}.
+ *
+ * dash comes first, and is the only candidate on macOS, because macOS
+ * `/bin/sh` is bash 3.2, which never reaps a stopped job under `set -m`, so a
+ * Ctrl-Z would leave the pane wedged.
+ */
+export function resolveJobControlShell(exists = existsSync, platform = process.platform) {
+    const candidates = platform === 'darwin' ? ['/bin/dash'] : ['/bin/dash', '/bin/sh'];
+    return candidates.find((shell) => exists(shell)) ?? null;
+}
+/**
  * Run Claude inside existing tmux session
- * Launches Claude in current pane
+ * Launches Claude in the current pane underneath the invoking shell, which
+ * gets the pane back when Claude exits.
+ *
+ * Known limitation: if the launcher itself is killed while Claude runs, the
+ * invoking shell and the orphaned Claude job compete for the terminal.
  */
 function runClaudeInsideTmux(cwd, args) {
-    // Resolve and authenticate the invoking pane before any tmux option writes.
-    // A stale-but-live TMUX_PANE must never be allowed to steer -k at another
-    // pane, and an invalid invocation must not mutate tmux's implicit target.
-    const currentPaneId = resolveInvokingTmuxPaneId();
-    if (!currentPaneId) {
-        console.error('[omc] Error: unable to identify the invoking tmux pane; refusing to respawn Claude.');
-        process.exit(1);
-        return;
-    }
     // Enable OSC 52 clipboard forwarding and mouse scrolling in the current tmux session (non-fatal if unsupported).
     try {
         configureTmuxClipboardForCurrentSession({ stdio: 'ignore' });
@@ -936,54 +970,27 @@ function runClaudeInsideTmux(cwd, args) {
         tmuxExec(['set-option', 'mouse', 'on'], { stdio: 'ignore' });
     }
     catch { /* non-fatal — user's tmux may not support these options */ }
-    // Replace the pane's current process instead of keeping this node process as
-    // the pane foreground while Claude runs as its child.  respawn-pane kills the
-    // the launcher process and starts the quoted shell command in the same pane.
-    // Never let tmux choose its active pane implicitly: -k would otherwise kill
-    // an unrelated pane when TMUX_PANE is missing or stale.
-    const nativeWindows = isNativeWindowsShell();
-    const respawnArgs = ['respawn-pane', '-k', '-t', currentPaneId, '-c', cwd];
-    if (nativeWindows) {
-        // psmux treats a command immediately following respawn-pane options as a
-        // target/session argument. Its command must follow the literal separator.
-        respawnArgs.push('--');
+    const shell = process.platform === 'win32' ? null : resolveJobControlShell();
+    if (!shell) {
+        runClaudeDirect(cwd, args);
+        return;
     }
-    let launch;
     try {
-        launch = buildTmuxClaudeLaunch(args, { useExec: true, preflight: '' });
+        execFileSync(shell, ['-c', FOREGROUND_CLAUDE_JOB_SCRIPT, 'omc', ...args], {
+            cwd,
+            stdio: 'inherit',
+        });
     }
     catch (error) {
-        console.error(`[omc] Error: unable to prepare Claude launch: ${error instanceof Error ? error.message : error}`);
-        throw error;
-    }
-    respawnArgs.push(launch.command);
-    try {
-        tmuxExec(respawnArgs, { stdio: 'inherit' });
-    }
-    catch (error) {
-        launch.cleanup();
         const err = error;
-        if (err.code === 'ENOENT') {
-            console.error('[omc] Error: unable to respawn Claude in the current tmux pane.');
-            process.exit(1);
+        if (typeof err.code === 'string') {
+            console.error(`[omc] Error: unable to launch Claude via ${shell}: ${err.message}`);
         }
-        process.exit(typeof err.status === 'number' ? err.status : 1);
-    }
-}
-function resolveInvokingTmuxPaneId() {
-    const paneId = process.env.TMUX_PANE?.trim();
-    if (!paneId || !/^%\d+$/.test(paneId))
-        return null;
-    try {
-        // Do not pass the untrusted pane id back to tmux as the query target.
-        // With -t, display-message merely echoes a live target and cannot prove
-        // that it is the pane belonging to this invoking client. Without -t,
-        // tmux resolves the pane from the client's own tty/context instead.
-        const resolvedPaneId = tmuxExec(['display-message', '-p', '#{pane_id}'], { stdio: 'pipe' }).trim();
-        return resolvedPaneId === paneId ? paneId : null;
-    }
-    catch {
-        return null;
+        // Propagate Claude's exit code so omc does not swallow failures. dash
+        // re-raises a job's fatal SIGINT on itself, so a signal death is mapped to
+        // the shell convention 128+n rather than a generic failure.
+        const signalNumber = err.signal ? osConstants.signals[err.signal] : undefined;
+        process.exit(typeof err.status === 'number' ? err.status : signalNumber ? 128 + signalNumber : 1);
     }
 }
 /**
@@ -1200,7 +1207,7 @@ function canonicalTmuxEnvironmentName(name) {
  * tmux server snapshot. The launcher may receive provider credentials,
  * routing/model overrides, state paths, proxy settings, and TLS configuration
  * after the server was started; forwarding the current values preserves the
- * direct-launch contract across respawn-pane.
+ * direct-launch contract inside the detached session.
  */
 function getEffectiveTmuxEnvironment() {
     const forwarded = {};
@@ -1238,16 +1245,13 @@ function buildTmuxClaudeLaunch(args, options) {
         const missingBinaryGuard = nativeWindows
             ? '(where claude >nul 2>nul || (echo [omc] Error: claude CLI not found in PATH. 1>&2 & exit /b 1)) && '
             : "command -v claude >/dev/null 2>&1 || { echo '[omc] Error: claude CLI not found in PATH.' >&2; exit 127; }; ";
-        const command = wrapWithLoginShell(`${envPrefix}${options.preflight}${windowsSecurityPrefix}${missingBinaryGuard}${options.useExec ? 'exec ' : ''}${rawClaudeCmd}`);
+        const command = wrapWithLoginShell(`${envPrefix}${options.preflight}${windowsSecurityPrefix}${missingBinaryGuard}${rawClaudeCmd}`);
         return { command, cleanup: transport.cleanup };
     }
     catch (error) {
         transport.cleanup();
         throw error;
     }
-}
-export function buildTmuxClaudeCommand(args) {
-    return buildTmuxClaudeLaunch(args, { useExec: true, preflight: '' }).command;
 }
 /**
  * Run Claude outside tmux - create new session.
@@ -1268,7 +1272,7 @@ function runClaudeOutsideTmux(cwd, args, _sessionId, options = {}) {
     const sessionName = buildTmuxSessionName(cwd);
     let launch;
     try {
-        launch = buildTmuxClaudeLaunch(args, { useExec: false, preflight });
+        launch = buildTmuxClaudeLaunch(args, { preflight });
     }
     catch (error) {
         console.error(`[omc] Error: unable to prepare Claude launch: ${error instanceof Error ? error.message : error}`);
