@@ -8,7 +8,8 @@
  *    - "strict": all security features enabled
  *    - unset/other: per-feature defaults apply
  *
- * 2. Config file (.claude/omc.jsonc or ~/.config/claude-omc/config.jsonc)
+ * 2. Config file (.claude/omc.jsonc or ~/.config/claude-omc/config.jsonc,
+ *    overridable via OMC_USER_CONFIG)
  *    security section — granular overrides (highest precedence)
  *
  * Precedence: config file > OMC_SECURITY env var > defaults (all off)

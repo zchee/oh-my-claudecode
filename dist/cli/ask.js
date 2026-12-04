@@ -5,6 +5,11 @@ import { constants as osConstants } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { fileURLToPath } from 'url';
 import { isExternalLLMDisabled } from '../lib/security-config.js';
+const ASK_PROVIDERS = ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'cursor', 'muse'];
+const ASK_PROVIDER_SET = new Set(ASK_PROVIDERS);
+const ASK_PROVIDER_ALIASES = new Map([
+    ['agy', 'antigravity'],
+]);
 export const ASK_USAGE = [
     'Usage: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> <question or task>',
     '   or: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> -p "<prompt>"',
@@ -12,9 +17,8 @@ export const ASK_USAGE = [
     '   or: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> --prompt "<prompt>"',
     '   or: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> --agent-prompt <role> "<prompt>"',
     '   or: omc ask <claude|codex|gemini|antigravity|grok|cursor|muse> --agent-prompt=<role> --prompt "<prompt>"',
+    `Aliases: ${[...ASK_PROVIDER_ALIASES].map(([alias, provider]) => `${alias} = ${provider}`).join(', ')}`,
 ].join('\n');
-const ASK_PROVIDERS = ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'cursor', 'muse'];
-const ASK_PROVIDER_SET = new Set(ASK_PROVIDERS);
 const ASK_AGENT_PROMPT_FLAG = '--agent-prompt';
 const SAFE_ROLE_PATTERN = /^[a-z][a-z0-9-]*$/;
 const ASK_ADVISOR_SCRIPT_ENV = 'OMC_ASK_ADVISOR_SCRIPT';
@@ -93,7 +97,8 @@ async function resolveAgentPromptContent(role, promptsDir) {
 }
 export function parseAskArgs(args) {
     const [providerRaw, ...rest] = args;
-    const provider = (providerRaw || '').toLowerCase();
+    const providerToken = (providerRaw || '').toLowerCase();
+    const provider = ASK_PROVIDER_ALIASES.get(providerToken) ?? providerToken;
     if (!provider || !ASK_PROVIDER_SET.has(provider)) {
         throw askUsageError(`Invalid provider "${providerRaw || ''}". Expected one of: ${ASK_PROVIDERS.join(', ')}.`);
     }
@@ -187,6 +192,7 @@ export async function askCommand(args) {
             [ASK_ORIGINAL_TASK_ENV]: parsed.prompt,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
     });
     if (child.stdout && child.stdout.length > 0) {
         process.stdout.write(child.stdout);

@@ -26,6 +26,15 @@ export declare function getDataDir(): string;
  */
 export declare function getConfigDir(): string;
 /**
+ * Get the user-level OMC config file (config.jsonc).
+ *
+ * OMC_USER_CONFIG (absolute path, or ~-prefixed) takes precedence over
+ * `<config dir>/claude-omc/config.jsonc`. A configured path that is not a
+ * regular file is warned about once per process and is still returned, so
+ * the override never falls back to the default user config.
+ */
+export declare function getOmcUserConfigPath(): string;
+/**
  * Get Windows-appropriate state directory.
  */
 export declare function getStateDir(): string;

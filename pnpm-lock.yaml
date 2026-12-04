@@ -15,13 +15,13 @@ importers:
         specifier: ^0.31.0
         version: 0.31.1
       '@modelcontextprotocol/sdk':
-        specifier: ^1.26.0
+        specifier: ^1.32.0
         version: 1.32.2(supports-color@8.1.1)(zod@3.25.76)
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
       ajv:
-        specifier: ^8.17.1
+        specifier: ^8.18.0
         version: 8.20.0
       better-sqlite3:
         specifier: ^12.10.0

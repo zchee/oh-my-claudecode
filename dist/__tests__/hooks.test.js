@@ -446,14 +446,80 @@ describe('Keyword Detector', () => {
 });
 describe('Team staged workflow integration', () => {
     let testDir;
+    let testConfigDir;
     const sessionId = 'team-session-test';
+    const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+    const originalAgentsMdOverride = process.env.OMC_SESSION_START_AGENTS_MD;
     beforeEach(() => {
         testDir = join(tmpdir(), `omc-team-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
         mkdirSync(join(testDir, '.omc', 'state', 'sessions', sessionId), { recursive: true });
         execSync('git init', { cwd: testDir });
+        // Keep the developer's own agents-md@builtin setting from deciding whether
+        // the root AGENTS.md is injected: Claude Code loads only CLAUDE.md here, so
+        // the hook itself must inject it.
+        testConfigDir = join(tmpdir(), `omc-team-config-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+        mkdirSync(testConfigDir, { recursive: true });
+        writeFileSync(join(testConfigDir, 'settings.json'), JSON.stringify({ pluginConfigs: { 'agents-md@builtin': { options: { instructionFiles: 'claude-md' } } } }));
+        process.env.CLAUDE_CONFIG_DIR = testConfigDir;
+        delete process.env.OMC_SESSION_START_AGENTS_MD;
     });
     afterEach(() => {
+        if (originalClaudeConfigDir === undefined)
+            delete process.env.CLAUDE_CONFIG_DIR;
+        else
+            process.env.CLAUDE_CONFIG_DIR = originalClaudeConfigDir;
+        if (originalAgentsMdOverride === undefined)
+            delete process.env.OMC_SESSION_START_AGENTS_MD;
+        else
+            process.env.OMC_SESSION_START_AGENTS_MD = originalAgentsMdOverride;
         rmSync(testDir, { recursive: true, force: true });
+        rmSync(testConfigDir, { recursive: true, force: true });
+    });
+    describe('root AGENTS.md injection under agents-md@builtin', () => {
+        function writeInstructionFiles(value) {
+            writeFileSync(join(testConfigDir, 'settings.json'), JSON.stringify({ pluginConfigs: { 'agents-md@builtin': { options: { instructionFiles: value } } } }));
+        }
+        async function sessionStartMessage() {
+            writeFileSync(join(testDir, 'AGENTS.md'), '# Project orientation\n\nNATIVE-AGENTS-SENTINEL\n');
+            const result = await processHook('session-start', { sessionId, directory: testDir });
+            expect(result.continue).toBe(true);
+            return result.message || '';
+        }
+        it('leaves AGENTS.md to Claude Code when it always loads the file', async () => {
+            writeInstructionFiles('claude-md-and-agents-md');
+            const message = await sessionStartMessage();
+            expect(message).not.toContain('[ROOT AGENTS.md LOADED]');
+            expect(message).not.toContain('NATIVE-AGENTS-SENTINEL');
+        });
+        it('injects AGENTS.md when Claude Code loads only CLAUDE.md', async () => {
+            writeInstructionFiles('claude-md');
+            const message = await sessionStartMessage();
+            expect(message).toContain('[ROOT AGENTS.md LOADED]');
+            expect(message).toContain('NATIVE-AGENTS-SENTINEL');
+        });
+        it('injects AGENTS.md when Claude Code loads only managed instructions', async () => {
+            writeInstructionFiles('managed-only');
+            expect(await sessionStartMessage()).toContain('[ROOT AGENTS.md LOADED]');
+        });
+        it('leaves AGENTS.md to Claude Code under claude-md-or-agents-md when the project has no CLAUDE.md', async () => {
+            writeInstructionFiles('claude-md-or-agents-md');
+            expect(await sessionStartMessage()).not.toContain('[ROOT AGENTS.md LOADED]');
+        });
+        it('injects AGENTS.md under claude-md-or-agents-md when the project has a CLAUDE.md', async () => {
+            writeInstructionFiles('claude-md-or-agents-md');
+            writeFileSync(join(testDir, 'CLAUDE.md'), '# Claude instructions\n');
+            expect(await sessionStartMessage()).toContain('[ROOT AGENTS.md LOADED]');
+        });
+        it('never injects AGENTS.md when OMC_SESSION_START_AGENTS_MD is off, even under claude-md', async () => {
+            writeInstructionFiles('claude-md');
+            process.env.OMC_SESSION_START_AGENTS_MD = 'off';
+            expect(await sessionStartMessage()).not.toContain('[ROOT AGENTS.md LOADED]');
+        });
+        it('always injects AGENTS.md when OMC_SESSION_START_AGENTS_MD is on, even under claude-md-and-agents-md', async () => {
+            writeInstructionFiles('claude-md-and-agents-md');
+            process.env.OMC_SESSION_START_AGENTS_MD = 'on';
+            expect(await sessionStartMessage()).toContain('[ROOT AGENTS.md LOADED]');
+        });
     });
     it('restores active Team stage on session-start', async () => {
         writeFileSync(join(testDir, '.omc', 'state', 'sessions', sessionId, 'team-state.json'), JSON.stringify({

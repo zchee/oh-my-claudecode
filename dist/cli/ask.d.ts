@@ -1,6 +1,6 @@
-export declare const ASK_USAGE: string;
 declare const ASK_PROVIDERS: readonly ["claude", "codex", "gemini", "antigravity", "grok", "cursor", "muse"];
 export type AskProvider = (typeof ASK_PROVIDERS)[number];
+export declare const ASK_USAGE: string;
 export interface ParsedAskArgs {
     provider: AskProvider;
     prompt: string;

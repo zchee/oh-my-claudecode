@@ -2,14 +2,14 @@
  * Configuration Loader
  *
  * Handles loading and merging configuration from multiple sources:
- * - User config: ~/.config/claude-omc/config.jsonc
+ * - User config: ~/.config/claude-omc/config.jsonc (or $OMC_USER_CONFIG)
  * - Project config: .claude/omc.jsonc
  * - Environment variables
  */
 import { readFileSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { CANONICAL_TEAM_ROLES, KNOWN_AGENT_NAMES, } from "../shared/types.js";
-import { getConfigDir } from "../utils/paths.js";
+import { getOmcUserConfigPath } from "../utils/paths.js";
 import { parseJsonc } from "../utils/jsonc.js";
 import { getDefaultTierModels, BUILTIN_EXTERNAL_MODEL_DEFAULTS, shouldAutoForceInherit, } from "./models.js";
 import { normalizeDelegationRole } from "../features/delegation-routing/types.js";
@@ -188,11 +188,10 @@ export const DEFAULT_CONFIG = buildDefaultConfig();
 /**
  * Configuration file locations
  */
-export function getConfigPaths() {
-    const userConfigDir = getConfigDir();
+export function getConfigPaths(workingDirectory = process.cwd()) {
     return {
-        user: join(userConfigDir, "claude-omc", "config.jsonc"),
-        project: join(process.cwd(), ".claude", "omc.jsonc"),
+        user: getOmcUserConfigPath(),
+        project: join(workingDirectory, ".claude", "omc.jsonc"),
     };
 }
 /**
@@ -452,10 +451,12 @@ const KNOWN_AGENT_NAME_SET = new Set(KNOWN_AGENT_NAMES);
 const TEAM_ROLE_PROVIDERS = new Set(["claude", "codex", "gemini", "grok", "cursor", "antigravity"]);
 const TEAM_ROLE_TIERS = new Set(["HIGH", "MEDIUM", "LOW"]);
 // Only providers whose CLI has a verified effort flag (see model-contract.ts buildLaunchArgs).
+// Grok lists its CLI-wide levels; each grok model accepts a subset and grok rejects the rest at launch.
 const REASONING_EFFORT_BY_PROVIDER = {
     claude: new Set(["low", "medium", "high", "xhigh", "max"]),
     codex: new Set(["low", "medium", "high", "xhigh", "max", "ultra"]),
     antigravity: new Set(["low", "medium", "high", "max"]),
+    grok: new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]),
 };
 export function validateTeamConfig(config) {
     const team = config.team;
@@ -698,8 +699,8 @@ function parseTeamRoleOverridesFromEnv() {
         return undefined;
     }
 }
-export function loadConfig() {
-    const paths = getConfigPaths();
+export function loadConfig(workingDirectory) {
+    const paths = getConfigPaths(workingDirectory);
     // Start with fresh defaults so env-based model overrides are resolved at call time
     let config = buildDefaultConfig();
     // Validate workflow profiles in each file before ordinary merging so a malformed

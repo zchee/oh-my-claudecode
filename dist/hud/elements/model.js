@@ -7,6 +7,12 @@ import { cyan } from '../colors.js';
 import { truncateToWidth } from '../../utils/string-width.js';
 import { DEFAULT_HUD_LABELS } from '../types.js';
 /**
+ * Widest model name rendered before it is cut with an ellipsis. Gateway and
+ * third-party display names such as "GPT-6-astra-ultrafast (Codex)" run past
+ * 20 columns, so raw IDs and unrecognized names share one limit.
+ */
+const MAX_MODEL_NAME_WIDTH = 40;
+/**
  * Extract version from a model ID string.
  * E.g., 'claude-opus-4-8-20260528' -> '4.8'
  *       'claude-sonnet-4-6-20260217' -> '4.6'
@@ -45,7 +51,7 @@ export function formatModelName(modelId, format = 'short') {
     if (!modelId)
         return null;
     if (format === 'full') {
-        return truncateToWidth(modelId, 40);
+        return truncateToWidth(modelId, MAX_MODEL_NAME_WIDTH);
     }
     const id = modelId.toLowerCase();
     let shortName = null;
@@ -57,7 +63,7 @@ export function formatModelName(modelId, format = 'short') {
         shortName = 'Haiku';
     if (!shortName) {
         // Return original if not recognized (CJK-aware truncation)
-        return truncateToWidth(modelId, 20);
+        return truncateToWidth(modelId, MAX_MODEL_NAME_WIDTH);
     }
     if (format === 'versioned') {
         const version = extractVersion(id);
@@ -73,6 +79,6 @@ export function renderModel(modelId, format = 'versioned', labels = DEFAULT_HUD_
     const name = formatModelName(modelId, format);
     if (!name)
         return null;
-    return cyan(`${labels.model}: ${name}`);
+    return cyan(`${labels.model}:[${name}]`);
 }
 //# sourceMappingURL=model.js.map

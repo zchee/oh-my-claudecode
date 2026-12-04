@@ -8,6 +8,7 @@ import type { ApiKeySource } from './elements/api-key-source.js';
 import type { SessionSummaryState } from './elements/session-summary.js';
 import type { PayloadEstimate } from './payload-estimate.js';
 import type { MissionBoardConfig, MissionBoardState } from './mission-board.js';
+import type { JevLiveState } from '../hooks/jev/live-state.js';
 import type { AgentKind, IncomingAgentMessage } from './agent-kind.js';
 export type { AutopilotStateForHud, ApiKeySource, SessionSummaryState };
 export interface BackgroundTask {
@@ -343,6 +344,8 @@ export interface HudRenderContext {
     thinkingState: ThinkingState | null;
     /** Session health metrics */
     sessionHealth: SessionHealth | null;
+    /** Session ID from Claude Code statusline stdin */
+    sessionId?: string | null;
     /** Last-request token usage parsed from transcript message.usage */
     lastRequestTokenUsage?: LastRequestTokenUsage | null;
     /** Session token total (input + output) when transcript parsing is reliable enough to calculate it */
@@ -383,6 +386,8 @@ export interface HudRenderContext {
     lastToolName?: string | null;
     /** Best-effort local transcript-backed request payload pressure estimate. */
     payloadEstimate?: PayloadEstimate | null;
+    /** Jev judgment-point states and open breaker; null while no point runs. */
+    jevState?: JevLiveState | null;
 }
 export type HudPreset = 'minimal' | 'focused' | 'full' | 'opencode' | 'dense';
 /**
@@ -477,6 +482,7 @@ export interface HudElementConfig {
     missionBoard?: boolean;
     promptTime: boolean;
     sessionHealth: boolean;
+    sessionDisplay?: 'duration' | 'id';
     showSessionDuration?: boolean;
     showHealthIndicator?: boolean;
     showTokens?: boolean;
@@ -487,6 +493,7 @@ export interface HudElementConfig {
     callCountsFormat?: CallCountsFormat;
     showLastTool?: boolean;
     sessionSummary: boolean;
+    jev?: boolean;
     maxOutputLines: number;
     safeMode: boolean;
 }

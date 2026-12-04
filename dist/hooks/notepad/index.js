@@ -58,6 +58,21 @@ function createSectionRegexSet(header) {
 function getSectionRegexSet(header) {
     return SECTION_REGEXES[header] ?? createSectionRegexSet(header);
 }
+/**
+ * Spaces that make part of a note look like notepad structure. A line that
+ * starts with `## ` ends the section (leading whitespace counts, because prune
+ * trims it). The headings of the later sections and the entry timestamps are
+ * also found inside a line, so `### MANUAL` would be taken for `## MANUAL`.
+ */
+const NOTE_STRUCTURE_SPACES = /(?<=^\s*##) (?!#)|(?<=##) (?=Working Memory|MANUAL)|(?<=###) (?=\d{4}-\d{2}-\d{2} \d{2}:\d{2})/gm;
+/**
+ * Write these spaces as tabs. `##<tab>Title` is the same Markdown heading, but
+ * no reader of notepad.md takes it for a section or an entry.
+ * Keep in sync with templates/hooks/post-tool-use.mjs.
+ */
+function keepInsideNote(content) {
+    return content.replace(NOTE_STRUCTURE_SPACES, "\t");
+}
 // ============================================================================
 // File Operations
 // ============================================================================
@@ -203,7 +218,7 @@ export function setPriorityContext(directory, content, config = DEFAULT_CONFIG) 
                 ? `Priority Context exceeds ${config.priorityMaxChars} chars (${content.length} chars). Consider condensing.`
                 : undefined;
             // Replace the section
-            notepadContent = replaceSection(notepadContent, PRIORITY_HEADER, content);
+            notepadContent = replaceSection(notepadContent, PRIORITY_HEADER, keepInsideNote(content));
             atomicWriteFileSync(notepadPath, notepadContent);
             return { success: true, warning };
         }, { timeoutMs: 5000 });
@@ -232,7 +247,7 @@ export function addWorkingMemoryEntry(directory, content) {
             const now = new Date();
             const timestamp = now.toISOString().slice(0, 16).replace("T", " "); // YYYY-MM-DD HH:MM
             // Add new entry
-            const newEntry = `### ${timestamp}\n${content}\n`;
+            const newEntry = `### ${timestamp}\n${keepInsideNote(content)}\n`;
             const updatedMemory = currentMemory
                 ? currentMemory + "\n" + newEntry
                 : newEntry;
@@ -265,7 +280,7 @@ export function addManualEntry(directory, content) {
             // Add new entry with timestamp
             const now = new Date();
             const timestamp = now.toISOString().slice(0, 16).replace("T", " "); // YYYY-MM-DD HH:MM
-            const newEntry = `### ${timestamp}\n${content}\n`;
+            const newEntry = `### ${timestamp}\n${keepInsideNote(content)}\n`;
             const updatedManual = currentManual
                 ? currentManual + "\n" + newEntry
                 : newEntry;
@@ -315,12 +330,13 @@ export function pruneOldEntries(directory, daysOld = DEFAULT_CONFIG.workingMemor
                     preamble.push(line);
                 }
             }
-            // Calculate cutoff date
+            // Calculate cutoff date. Days are counted in UTC, like the entry times.
             const cutoff = new Date();
-            cutoff.setDate(cutoff.getDate() - daysOld);
+            cutoff.setUTCDate(cutoff.getUTCDate() - daysOld);
             // Filter entries
             const kept = entries.filter((entry) => {
-                const entryDate = new Date(entry.timestamp);
+                // Without the "Z" the time would be read as local time.
+                const entryDate = new Date(`${entry.timestamp}Z`);
                 return entryDate >= cutoff;
             });
             const pruned = entries.length - kept.length;

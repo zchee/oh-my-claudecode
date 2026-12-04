@@ -11,6 +11,7 @@ import { emergencyMutateStateFileIf } from '../../lib/mode-state-io.js';
 import { getOmcRoot, resolveSessionStatePaths } from '../../lib/worktree-paths.js';
 import { withProcessIdentityFileLock } from '../../team/process-identity-lock.js';
 import { absPath, teamWorkspaceHash, TeamPaths } from '../../team/state-paths.js';
+import { isolateSessionEnv } from '../../__tests__/helpers/session-env.js';
 let TEST_DIR;
 const publicationFault = vi.hoisted(() => ({
     target: undefined,
@@ -244,6 +245,10 @@ describe('state-tools', () => {
     let previousHome;
     let previousUserProfile;
     let previousOmcStateDir;
+    // These suites assert legacy-vs-session-scoped path behaviour, which now
+    // depends on the environment. Without this the results would differ between
+    // CI and a run started inside a Claude Code session.
+    isolateSessionEnv();
     beforeEach(() => {
         previousOmcStateDir = process.env.OMC_STATE_DIR;
         delete process.env.OMC_STATE_DIR;
@@ -292,6 +297,47 @@ describe('state-tools', () => {
             });
             expect(result.content[0].text).toContain('active');
             expect(result.content[0].text).toContain('iteration');
+        });
+        it('should read the session resolved from the environment when session_id is omitted', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = 'env-read-session';
+            const sessionDir = join(TEST_DIR, '.omc', 'state', 'sessions', 'env-read-session');
+            mkdirSync(sessionDir, { recursive: true });
+            writeFileSync(join(sessionDir, 'ralph-state.json'), JSON.stringify({ active: true, task_description: 'mine' }));
+            // A different session's state must not leak into the reply.
+            const otherDir = join(TEST_DIR, '.omc', 'state', 'sessions', 'other-session');
+            mkdirSync(otherDir, { recursive: true });
+            writeFileSync(join(otherDir, 'ralph-state.json'), JSON.stringify({ active: true, task_description: 'theirs' }));
+            const result = await stateReadTool.handler({
+                mode: 'ralph',
+                workingDirectory: TEST_DIR,
+            });
+            expect(result.content[0].text).toContain('mine');
+            expect(result.content[0].text).not.toContain('theirs');
+        });
+        it('should fall back to legacy state when the resolved session has none (upgrade path)', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = 'session-without-state';
+            writeFileSync(join(TEST_DIR, '.omc', 'state', 'ralph-state.json'), JSON.stringify({ active: true, task_description: 'started before session scoping' }));
+            const result = await stateReadTool.handler({
+                mode: 'ralph',
+                workingDirectory: TEST_DIR,
+            });
+            expect(result.content[0].text).toContain('started before session scoping');
+            expect(result.content[0].text).toContain('falling back');
+        });
+        it('should aggregate across sessions when all is true', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = 'env-read-session';
+            for (const [sid, task] of [['env-read-session', 'mine'], ['other-session', 'theirs']]) {
+                const dir = join(TEST_DIR, '.omc', 'state', 'sessions', sid);
+                mkdirSync(dir, { recursive: true });
+                writeFileSync(join(dir, 'ralph-state.json'), JSON.stringify({ active: true, task_description: task }));
+            }
+            const result = await stateReadTool.handler({
+                mode: 'ralph',
+                all: true,
+                workingDirectory: TEST_DIR,
+            });
+            expect(result.content[0].text).toContain('mine');
+            expect(result.content[0].text).toContain('theirs');
         });
         it('should indicate when no state exists', async () => {
             const result = await stateReadTool.handler({
@@ -386,13 +432,15 @@ describe('state-tools', () => {
         });
     });
     describe('state_write', () => {
-        it('should write state to legacy path when no session_id provided', async () => {
+        it('should write state to legacy path when no session_id is provided and none can be resolved', async () => {
             const result = await stateWriteTool.handler({
                 mode: 'ralph',
                 state: { active: true, iteration: 1 },
                 workingDirectory: TEST_DIR,
             });
             expect(result.content[0].text).toContain('Successfully wrote');
+            expect(result.content[0].text).toContain('(legacy path)');
+            expect(result.content[0].text).toContain('WARNING');
             const legacyPath = join(TEST_DIR, '.omc', 'state', 'ralph-state.json');
             expect(existsSync(legacyPath)).toBe(true);
         });
@@ -462,6 +510,63 @@ describe('state-tools', () => {
             expect(clearResult.content[0].text).toContain('WARNING: No session_id provided');
             expect(existsSync(legacyPath)).toBe(false);
             expect(existsSync(sessionPath)).toBe(false);
+        });
+        it('should write to the session resolved from the environment when session_id is omitted', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = 'env-resolved-session';
+            const result = await stateWriteTool.handler({
+                mode: 'ralph',
+                state: { active: true, iteration: 1 },
+                workingDirectory: TEST_DIR,
+            });
+            expect(result.content[0].text).toContain('Successfully wrote');
+            expect(result.content[0].text).toContain('resolved from environment');
+            expect(result.content[0].text).not.toContain('(legacy path)');
+            expect(existsSync(join(TEST_DIR, '.omc', 'state', 'sessions', 'env-resolved-session', 'ralph-state.json'))).toBe(true);
+            expect(existsSync(join(TEST_DIR, '.omc', 'state', 'ralph-state.json'))).toBe(false);
+        });
+        it('should let an explicit session_id override the environment', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = 'env-session';
+            const result = await stateWriteTool.handler({
+                mode: 'ralph',
+                state: { active: true },
+                session_id: 'explicit-session',
+                workingDirectory: TEST_DIR,
+            });
+            expect(result.content[0].text).toContain('(session: explicit-session)');
+            expect(result.content[0].text).not.toContain('resolved from environment');
+            expect(existsSync(join(TEST_DIR, '.omc', 'state', 'sessions', 'explicit-session', 'ralph-state.json'))).toBe(true);
+            expect(existsSync(join(TEST_DIR, '.omc', 'state', 'sessions', 'env-session', 'ralph-state.json'))).toBe(false);
+        });
+        it('should ignore an unusable environment session and keep the legacy fallback', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = '../escape';
+            const result = await stateWriteTool.handler({
+                mode: 'ralph',
+                state: { active: true },
+                workingDirectory: TEST_DIR,
+            });
+            expect(result.isError).toBeFalsy();
+            expect(result.content[0].text).toContain('(legacy path)');
+            expect(existsSync(join(TEST_DIR, '.omc', 'state', 'ralph-state.json'))).toBe(true);
+        });
+        it('should keep two environment-resolved sessions isolated from each other', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = 'session-a';
+            await stateWriteTool.handler({
+                mode: 'ralph',
+                state: { active: true, task_description: 'A task' },
+                workingDirectory: TEST_DIR,
+            });
+            process.env.CLAUDE_CODE_SESSION_ID = 'session-b';
+            await stateWriteTool.handler({
+                mode: 'ralph',
+                state: { active: true, task_description: 'B task' },
+                workingDirectory: TEST_DIR,
+            });
+            const a = readFileSync(join(TEST_DIR, '.omc', 'state', 'sessions', 'session-a', 'ralph-state.json'), 'utf-8');
+            const b = readFileSync(join(TEST_DIR, '.omc', 'state', 'sessions', 'session-b', 'ralph-state.json'), 'utf-8');
+            expect(a).toContain('A task');
+            expect(a).not.toContain('B task');
+            expect(b).toContain('B task');
+            expect(b).not.toContain('A task');
         });
         it('should add _meta field to written state', async () => {
             const result = await stateWriteTool.handler({
@@ -2206,6 +2311,41 @@ describe('state-tools', () => {
                 workingDirectory: TEST_DIR,
             });
             expect(result.content[0].text).toContain('ralph');
+        });
+        it('should scope to the session resolved from the environment when session_id is omitted', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = 'listing-session';
+            await stateWriteTool.handler({
+                mode: 'ralph',
+                active: true,
+                session_id: 'listing-session',
+                workingDirectory: TEST_DIR,
+            });
+            await stateWriteTool.handler({
+                mode: 'autopilot',
+                active: true,
+                session_id: 'unrelated-session',
+                workingDirectory: TEST_DIR,
+            });
+            const result = await stateListActiveTool.handler({
+                workingDirectory: TEST_DIR,
+            });
+            expect(result.content[0].text).toContain('ralph');
+            expect(result.content[0].text).not.toContain('unrelated-session');
+        });
+        it('should still aggregate across sessions when all is true and a session is resolvable', async () => {
+            process.env.CLAUDE_CODE_SESSION_ID = 'listing-session';
+            await stateWriteTool.handler({
+                mode: 'autopilot',
+                active: true,
+                session_id: 'unrelated-session',
+                workingDirectory: TEST_DIR,
+            });
+            const result = await stateListActiveTool.handler({
+                all: true,
+                workingDirectory: TEST_DIR,
+            });
+            expect(result.content[0].text).toContain('autopilot');
+            expect(result.content[0].text).toContain('unrelated-session');
         });
         it('should list active modes across sessions when session_id omitted', async () => {
             const sessionId = 'aggregate-session';

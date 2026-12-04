@@ -28,6 +28,7 @@ import { recordIntentShadow, recordSkillTriggerShadow, } from "./keyword-detecto
 import { recordTaskSizeShadow } from "./task-size-detector/jev-shadow.js";
 import { processOrchestratorPreTool, processOrchestratorPostTool, } from "./omc-orchestrator/index.js";
 import { normalizeHookInput } from "./bridge-normalize.js";
+import { shouldInjectRootAgentsMd } from "./native-agents-md.js";
 import { addBackgroundTask, completeBackgroundTask, completeMostRecentMatchingBackgroundTask, getRunningTaskCount, remapBackgroundTaskId, remapMostRecentMatchingBackgroundTaskId, } from "../hud/background-tasks.js";
 import { readHudState, writeHudState } from "../hud/state.js";
 import { compactOmcStartupGuidance, loadConfig } from "../config/loader.js";
@@ -1281,7 +1282,7 @@ async function processKeywordDetector(input) {
             case "gemini":
             case "cursor":
             case "antigravity": {
-                const teamStartCommand = formatOmcCliInvocation(`team start --agent ${keywordType} --count N --task "<task from user message>"`);
+                const teamStartCommand = formatOmcCliInvocation(`team N:${keywordType} --task "<task from user message>"`);
                 messages.push(`[MAGIC KEYWORD: team]\n` +
                     `User intent: delegate to ${keywordType} CLI workers via ${formatOmcCliInvocation('team')}.\n` +
                     `Agent type: ${keywordType}. Parse N from user message (default 1).\n` +
@@ -1578,8 +1579,9 @@ Treat this as prior-session context only. Prioritize the user's newest request, 
         }
     }
     // Load root AGENTS.md if it exists (deepinit output - issue #613)
+    // Skipped when Claude Code's agents-md@builtin plugin loads the file natively.
     const agentsMdPath = join(directory, "AGENTS.md");
-    if (existsSync(agentsMdPath)) {
+    if (existsSync(agentsMdPath) && shouldInjectRootAgentsMd(directory, process.env)) {
         try {
             let agentsContent = compactOmcStartupGuidance(readFileSync(agentsMdPath, "utf-8")).trim();
             if (agentsContent) {

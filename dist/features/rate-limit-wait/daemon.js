@@ -47,7 +47,7 @@ const DAEMON_ENV_ALLOWLIST = [
     // Core system paths
     'PATH', 'HOME', 'USERPROFILE',
     // OMC state/profile context (non-secret paths)
-    'OMC_STATE_DIR', 'CLAUDE_CONFIG_DIR',
+    'OMC_STATE_DIR', 'CLAUDE_CONFIG_DIR', 'OMC_USER_CONFIG',
     // Provider worker-panel quota wait (switch, codes, limits, paths; the API key is read from a key file, never passed in env)
     'OMC_PANEL_QUOTA_WAIT', 'OMC_PANEL_QUOTA_WAIT_CODES', 'OMC_PANEL_QUOTA_END_CODES', 'OMC_PANEL_QUOTA_WAIT_MAX',
     'OMC_PANEL_QUOTA_WAIT_MARGIN_S', 'OMC_PANEL_SESSION_PREFIX', 'OMC_PANEL_WRAPPER_OWNS_RE', 'OMC_PANEL_QUOTA_STATE',

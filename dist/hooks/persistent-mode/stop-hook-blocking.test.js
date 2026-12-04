@@ -7,6 +7,7 @@ import { createHookOutput, checkPersistentModes, } from "./index.js";
 import { clearModeStateFile, writeModeState } from "../../lib/mode-state-io.js";
 import { getOmcRoot } from "../../lib/worktree-paths.js";
 import { PASTED_ECHO_PROMPT_SENTINEL } from "../autopilot/enforcement.js";
+import { provisionStandaloneStateLockBridge } from "../../installer/index.js";
 function writeTranscriptWithContext(filePath, contextWindow, inputTokens) {
     writeFileSync(filePath, `${JSON.stringify({
         usage: { context_window: contextWindow, input_tokens: inputTokens },
@@ -1893,7 +1894,8 @@ describe("Stop Hook Blocking Contract", () => {
             execSync("git init", { cwd: tempDir });
             delete process.env.OMC_STATE_DIR;
             // Stage the template the way the standalone installer does: template
-            // hook and lib, with config-dir and state-lock taken from scripts/lib.
+            // hook and lib, config-dir from scripts/lib, and the state-lock bridge
+            // that the installer provisions in place of the template's state-lock.mjs.
             installRoot = mkdtempSync(join(tmpdir(), "stop-hook-template-install-"));
             const libDir = join(installRoot, "lib");
             mkdirSync(libDir, { recursive: true });
@@ -1902,9 +1904,8 @@ describe("Stop Hook Blocking Contract", () => {
             for (const file of readdirSync(join(process.cwd(), "templates", "hooks", "lib"))) {
                 copyFileSync(join(process.cwd(), "templates", "hooks", "lib", file), join(libDir, file));
             }
-            for (const file of ["config-dir.mjs", "state-lock.mjs"]) {
-                copyFileSync(join(process.cwd(), "scripts", "lib", file), join(libDir, file));
-            }
+            copyFileSync(join(process.cwd(), "scripts", "lib", "config-dir.mjs"), join(libDir, "config-dir.mjs"));
+            provisionStandaloneStateLockBridge(process.cwd(), join(libDir, "state-lock.mjs"));
         });
         afterEach(() => {
             rmSync(tempDir, { recursive: true, force: true });

@@ -24,6 +24,8 @@ import { waitCommand, waitStatusCommand, waitDaemonCommand, waitDetectCommand } 
 import { doctorConflictsCommand } from './commands/doctor-conflicts.js';
 import { ralphCommand } from './commands/ralph.js';
 import { doctorTeamRoutingCommand } from './commands/doctor-team-routing.js';
+import { doctorJevCommand } from './commands/doctor-jev.js';
+import { jevStatusCommand } from './commands/jev-status.js';
 import { capabilitiesCheckCommand, capabilitiesLockCommand } from './commands/capabilities.js';
 import { sessionSearchCommand } from './commands/session-search.js';
 import { sessionFrictionReportCommand } from './commands/session-friction-report.js';
@@ -1163,12 +1165,13 @@ const doctorCmd = program
     .command('doctor')
     .description('Diagnostic tools for troubleshooting OMC installation')
     .option('--plugin-dir <path>', 'Override OMC plugin root directory (sets OMC_PLUGIN_ROOT)')
-    .option('--team-routing', 'Probe CLI presence for every provider referenced by team.roleRouting')
+    .option('--team-routing', 'Check configured provider CLI paths against team startup requirements')
     .option('--json', 'Output as JSON (used with --team-routing)')
     .addHelpText('after', `
 Examples:
   $ omc doctor conflicts                        Check for plugin conflicts
   $ omc doctor team-routing                     Probe /team role-routing provider CLIs
+  $ omc doctor jev                              Check the Jev key, endpoint and model
   $ omc doctor --team-routing                   Same as above (flag form)
   $ omc doctor --plugin-dir /path/to/plugin     Run diagnostics against a specific plugin dir`)
     .hook('preAction', (thisCommand) => {
@@ -1184,7 +1187,7 @@ Examples:
 });
 doctorCmd
     .command('team-routing')
-    .description('Probe CLI presence for every provider referenced by team.roleRouting')
+    .description('Check configured provider CLI paths against team startup requirements')
     .option('--json', 'Output as JSON')
     .addHelpText('after', `
 Examples:
@@ -1207,6 +1210,34 @@ Examples:
     .action(async (options, command) => {
     applyPluginDirOption(options.pluginDir);
     const exitCode = await doctorConflictsCommand({ ...options, json: command.optsWithGlobals().json });
+    process.exit(exitCode);
+});
+doctorCmd
+    .command('jev')
+    .description('Diagnose the Jev configuration: API key, endpoint and model (sends one probe request when Jev is enabled)')
+    .option('--json', 'Output as JSON')
+    .addHelpText('after', `
+Examples:
+  $ omc doctor jev                              Check the Jev key, endpoint and model
+  $ omc doctor jev --json                       Output the checks as JSON`)
+    .action(async (_options, command) => {
+    const exitCode = await doctorJevCommand({ json: command.optsWithGlobals().json ?? false });
+    process.exit(exitCode);
+});
+// Jev judgment points: the state of this machine, read from files only (no request is sent).
+const jevCmd = program
+    .command('jev')
+    .description('Jev judgment points: state of this machine');
+jevCmd
+    .command('status')
+    .description('Show the state of the Jev points, breaker, request count and last log row (reads files only)')
+    .option('--json', 'Output as JSON')
+    .addHelpText('after', `
+Examples:
+  $ omc jev status                              Show the Jev state of this machine
+  $ omc jev status --json                       Output the state as JSON`)
+    .action(async (_options, command) => {
+    const exitCode = await jevStatusCommand({ json: command.optsWithGlobals().json ?? false });
     process.exit(exitCode);
 });
 // Headless AFK ralph launcher (factory AFK profile + declared verify commands).
@@ -1272,6 +1303,7 @@ Examples:
         verbose: !options.quiet,
         skipClaudeCheck: true,
         forceHooks: !!options.forceHooks,
+        skipHooks: !!options.skipHooks,
         noPlugin: useLocalBundledSkills,
         pluginDirMode,
     });
