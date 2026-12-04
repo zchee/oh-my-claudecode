@@ -17,19 +17,22 @@ function stripTrailingSep(p) {
   }
   return p === parse(p).root ? p : p.slice(0, -1);
 }
-function getClaudeConfigDir() {
+function expandHomePath(path4) {
   const home = homedir();
+  if (path4 === "~") {
+    return normalize(home);
+  }
+  if (path4.startsWith("~/") || path4.startsWith("~\\")) {
+    return normalize(join(home, path4.slice(2)));
+  }
+  return normalize(path4);
+}
+function getClaudeConfigDir() {
   const configured = process.env.CLAUDE_CONFIG_DIR?.trim();
   if (!configured) {
-    return stripTrailingSep(normalize(join(home, ".claude")));
+    return stripTrailingSep(normalize(join(homedir(), ".claude")));
   }
-  if (configured === "~") {
-    return stripTrailingSep(normalize(home));
-  }
-  if (configured.startsWith("~/") || configured.startsWith("~\\")) {
-    return stripTrailingSep(normalize(join(home, configured.slice(2))));
-  }
-  return stripTrailingSep(normalize(configured));
+  return stripTrailingSep(expandHomePath(configured));
 }
 var init_config_dir = __esm({
   "src/utils/config-dir.ts"() {
@@ -7216,6 +7219,25 @@ function getConfigDir() {
   }
   return process.env.XDG_CONFIG_HOME || join16(homedir3(), ".config");
 }
+function isRegularFile(path4) {
+  try {
+    return statSync4(path4).isFile();
+  } catch {
+    return false;
+  }
+}
+function getOmcUserConfigPath() {
+  const configured = process.env.OMC_USER_CONFIG?.trim();
+  if (!configured) {
+    return join16(getConfigDir(), "claude-omc", "config.jsonc");
+  }
+  const configPath = expandHomePath(configured);
+  if (!isRegularFile(configPath) && !warnedMissingUserConfigPaths.has(configPath)) {
+    warnedMissingUserConfigPaths.add(configPath);
+    console.warn(`[omc] OMC_USER_CONFIG does not point to a file: ${configPath}`);
+  }
+  return configPath;
+}
 function getStateDir() {
   if (process.platform === "win32") {
     return process.env.LOCALAPPDATA || join16(homedir3(), "AppData", "Local");
@@ -7247,7 +7269,7 @@ function getGlobalOmcStateRoot() {
 function getGlobalOmcStatePath(...segments) {
   return join16(getGlobalOmcStateRoot(), ...segments);
 }
-var OCCUPIED_CODES, STALE_THRESHOLD_MS;
+var warnedMissingUserConfigPaths, OCCUPIED_CODES, STALE_THRESHOLD_MS;
 var init_paths = __esm({
   "src/utils/paths.ts"() {
     "use strict";
@@ -7255,6 +7277,7 @@ var init_paths = __esm({
     init_semver_compare();
     init_cache_occupancy();
     init_plugin_cache_validation();
+    warnedMissingUserConfigPaths = /* @__PURE__ */ new Set();
     OCCUPIED_CODES = new Set(
       process.platform === "win32" ? ["EEXIST", "ENOTEMPTY", "ENOTDIR", "EISDIR", "EPERM", "EACCES"] : ["EEXIST", "ENOTEMPTY", "ENOTDIR", "EISDIR"]
     );
@@ -9597,9 +9620,8 @@ function buildDefaultConfig() {
   };
 }
 function getConfigPaths() {
-  const userConfigDir = getConfigDir();
   return {
-    user: join19(userConfigDir, "claude-omc", "config.jsonc"),
+    user: getOmcUserConfigPath(),
     project: join19(process.cwd(), ".claude", "omc.jsonc")
   };
 }
@@ -10473,13 +10495,6 @@ function tmuxEnv() {
 function resolveEnv(opts) {
   return opts?.stripTmux ? tmuxEnv() : process.env;
 }
-function isUnixLikeOnWindows() {
-  if (process.platform !== "win32") return false;
-  return Boolean(process.env.MSYSTEM?.trim() || process.env.MINGW_PREFIX?.trim());
-}
-function isNativeWindowsShell() {
-  return process.platform === "win32" && !isUnixLikeOnWindows();
-}
 function quoteForCmd(arg) {
   assertSafeCmdValue(arg);
   if (arg.length === 0) return '""';
@@ -10541,7 +10556,7 @@ async function tmuxShellAsync(command, opts) {
   });
 }
 async function tmuxCmdAsync(args, opts) {
-  if (args.some((a) => a.includes("#{")) && !isNativeWindowsShell()) {
+  if (args.some((a) => a.includes("#{")) && process.platform !== "win32") {
     const escaped = args.map((a) => "'" + a.replace(/'/g, "'\\''") + "'").join(" ");
     return tmuxShellAsync(escaped, opts);
   }
@@ -11011,7 +11026,7 @@ __export(tmux_session_exports, {
   isHerdrSessionTarget: () => isHerdrSessionTarget,
   isPosixTmuxSession: () => isPosixTmuxSession,
   isSessionAlive: () => isSessionAlive,
-  isUnixLikeOnWindows: () => isUnixLikeOnWindows2,
+  isUnixLikeOnWindows: () => isUnixLikeOnWindows,
   isWorkerAlive: () => isWorkerAlive,
   killOwnedWorkerPane: () => killOwnedWorkerPane,
   killTeamPane: () => killTeamPane,
@@ -11119,16 +11134,16 @@ function resolveTmuxServerGuardRuntime() {
   } catch {
     throw new Error("tmux_server_guard_runtime_path_unavailable");
   }
-  if (!isAbsolute8(runtimePath) && !win32.isAbsolute(runtimePath) || !isRegularFile(runtimePath)) {
+  if (!isAbsolute8(runtimePath) && !win32.isAbsolute(runtimePath) || !isRegularFile2(runtimePath)) {
     throw new Error("tmux_server_guard_runtime_path_unavailable");
   }
   const nodePath = process.execPath;
-  if (!isAbsolute8(nodePath) && !win32.isAbsolute(nodePath) || !isRegularFile(nodePath)) {
+  if (!isAbsolute8(nodePath) && !win32.isAbsolute(nodePath) || !isRegularFile2(nodePath)) {
     throw new Error("tmux_server_guard_node_path_unavailable");
   }
   return { nodePath, runtimePath };
 }
-function isRegularFile(path4) {
+function isRegularFile2(path4) {
   if (!existsSync19(path4)) return false;
   try {
     return statSync5(path4).isFile();
@@ -11321,14 +11336,14 @@ function tmuxServerGuardCondition(identity) {
   const runtimePath = tmuxFormatEscape(runtime.runtimePath);
   const nodePath = tmuxFormatEscape(runtime.nodePath);
   const encodedIdentity = tmuxFormatEscape(encodeTmuxServerIdentity(identity));
-  if (process.platform === "win32" && !isUnixLikeOnWindows2()) {
+  if (process.platform === "win32" && !isUnixLikeOnWindows()) {
     return tmuxServerGuardConditionPowerShell(
       nodePath,
       runtimePath,
       encodedIdentity
     );
   }
-  if (process.platform === "win32" && isUnixLikeOnWindows2() && !isPosixTmuxSession()) {
+  if (process.platform === "win32" && isUnixLikeOnWindows() && !isPosixTmuxSession()) {
     return tmuxServerGuardConditionPowerShell(
       nodePath,
       runtimePath,
@@ -11455,7 +11470,7 @@ function detectTeamMultiplexerContext(env = process.env) {
   if (env.CMUX_SURFACE_ID) return "cmux";
   return "none";
 }
-function isUnixLikeOnWindows2() {
+function isUnixLikeOnWindows() {
   return process.platform === "win32" && !!(process.env.MSYSTEM || process.env.MINGW_PREFIX);
 }
 async function applyMainVerticalLayout(teamTarget, options = {}) {
@@ -12062,7 +12077,7 @@ async function invokeDirectMailboxEffect(target, message, dependencies = default
   }
 }
 function getDefaultShell() {
-  if (process.platform === "win32" && !isUnixLikeOnWindows2()) {
+  if (process.platform === "win32" && !isUnixLikeOnWindows()) {
     return process.env.COMSPEC || "cmd.exe";
   }
   const shell = process.env.SHELL || "/bin/bash";
@@ -12118,7 +12133,7 @@ function resolveSupportedShellAffinity(shellPath2) {
   return { shell: shellPath2, rcFile };
 }
 function buildWorkerLaunchSpec(shellPath2) {
-  if (isUnixLikeOnWindows2()) {
+  if (isUnixLikeOnWindows()) {
     return { shell: "/bin/sh", rcFile: null };
   }
   const preferred = resolveSupportedShellAffinity(shellPath2);
@@ -12324,7 +12339,7 @@ function discardPaneEnvFile(envFile) {
   rmSync2(dirname21(envFile), { recursive: true, force: true });
 }
 function workerPaneShellCommand() {
-  if (process.platform === "win32" && !isUnixLikeOnWindows2()) {
+  if (process.platform === "win32" && !isUnixLikeOnWindows()) {
     return { args: [getDefaultShell()], envFile: null };
   }
   if (process.platform === "win32") return { args: [], envFile: null };
@@ -12462,7 +12477,7 @@ function buildWorkerStartCommand(config) {
     OMC_WORKER_LAUNCH_SPEC_FILE: config.launchAttempt.bootstrapDescriptorPath
   } : config.envVars;
   const shouldSourceRc = process.env.OMC_TEAM_NO_RC !== "1";
-  if (process.platform === "win32" && !isUnixLikeOnWindows2()) {
+  if (process.platform === "win32" && !isUnixLikeOnWindows()) {
     const windowsEnvVars = { ...envVars };
     if (windowsEnvVars.OMC_WORKER_LAUNCH_SPEC) {
       windowsEnvVars.OMC_WORKER_LAUNCH_SPEC_B64 = Buffer.from(
@@ -13514,7 +13529,7 @@ async function spawnWorkerInPane(sessionName2, paneId, config) {
   let startCmd = "";
   let fingerprint = config.launchAttempt?.attempt_id.slice(0, 12) ?? "unbuilt";
   let materializedTransport;
-  const nativeAttemptTransport = process.platform === "win32" && !isUnixLikeOnWindows2() && Boolean(config.launchAttempt) && !isCmuxSurfaceTarget(paneId);
+  const nativeAttemptTransport = process.platform === "win32" && !isUnixLikeOnWindows() && Boolean(config.launchAttempt) && !isCmuxSurfaceTarget(paneId);
   const supervisedLaunch = Boolean(config.launchAttempt);
   const requireAcknowledgement = async () => {
     if (!config.launchAttempt) return;
@@ -17103,7 +17118,7 @@ function sanitizeSecurityOverrides(raw) {
 function loadSecurityFromConfigFiles() {
   const paths = [
     join26(process.cwd(), ".claude", "omc.jsonc"),
-    join26(getConfigDir(), "claude-omc", "config.jsonc")
+    getOmcUserConfigPath()
   ];
   for (const configPath of paths) {
     if (!existsSync23(configPath)) continue;
